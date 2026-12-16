@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -175,12 +176,29 @@ public sealed partial class Session {
 }
 
 public sealed partial class Connexion {
+    const int SQLITE_DBSTATUS_DEFERRED_FKS = 10;
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+    static extern int sqlite3_db_status(IntPtr db, int operation, out int courant, out int maximum, int reinitialiser);
+
+    bool ClesEtrangeresEnAttenteCsv() {
+        int courant, maximum;
+        Verifier(sqlite3_db_status(db, SQLITE_DBSTATUS_DEFERRED_FKS, out courant, out maximum, 0), 0);
+        return courant != 0;
+    }
+
+    static void ExecuterCommandeLigneCsv(Instruction commande) {
+        commande.Avancer();
+        commande.Reinitialiser();
+    }
+
     internal void ImporterCsv(SourceCsv source, ApercuImportCsv a, OptionsImportCsv o,
                               TravailImportCsv travail, Action verifier) {
         if (N.sqlite3_get_autocommit(db) == 0)
             throw new InvalidOperationException("Terminez la transaction ouverte avant d’importer.");
         long lues = 0, inserees = 0, ignorees = 0, rejetees = 0;
-        bool arreter = o.Mode == "Creer" || o.Conflit == "Arreter";
+        bool toutImporter = o.Conflit == "ToutImporter";
+        bool isolerLigne = toutImporter && o.Mode == "Ajouter";
         StreamWriter rejets = null;
         Lire("BEGIN IMMEDIATE");
         try {
@@ -195,8 +213,14 @@ public sealed partial class Connexion {
                 Lire(plan.Creation);
             } else if (o.ViderAvant) Lire("DELETE FROM " + cible);
 
+            // Partir sans violation différée pour pouvoir attribuer la suivante à une ligne.
+            if (isolerLigne && ClesEtrangeresEnAttenteCsv())
+                throw new InvalidDataException("Le vidage de la table enfreint une contrainte de clé étrangère différée.");
+
             using (var csv = source.Lire(a.Separateur, verifier, true))
-            using (var insert = Preparer(plan.Insertion)) {
+            using (var insert = Preparer(plan.Insertion))
+            using (var isoler = isolerLigne ? Preparer("SAVEPOINT ligne_csv") : null)
+            using (var liberer = isolerLigne ? Preparer("RELEASE ligne_csv") : null) {
                 int cleCsv = o.Mode == "Creer" ? o.ColonneCle - 1 : -1;
                 if (!o.SansEntete) csv.Suivant();
                 while (csv.Suivant()) {
@@ -204,6 +228,8 @@ public sealed partial class Connexion {
                     string motif = ApercuImportCsv.ErreurLigne(csv, a.Entetes.Length);
                     ErreurSql contrainte = null;
                     if (motif == null) {
+                        bool pointOuvert = false;
+                        int changements = 0;
                         try {
                             for (int i = 0; i < plan.Indices.Length; i++) {
                                 object valeur;
@@ -219,9 +245,14 @@ public sealed partial class Connexion {
                             }
                             if (motif == null) {
                                 verifier();
+                                if (isolerLigne) {
+                                    ExecuterCommandeLigneCsv(isoler);
+                                    pointOuvert = true;
+                                }
                                 insert.Avancer();
-                                if (N.sqlite3_changes(db) == 0) ignorees++;
-                                else inserees++;
+                                changements = N.sqlite3_changes(db);
+                                if (isolerLigne && ClesEtrangeresEnAttenteCsv())
+                                    motif = "Contrainte SQLite : clé étrangère différée.";
                             }
                         } catch (ErreurSql e) {
                             if ((e.Code & 255) != 19) throw;
@@ -231,6 +262,15 @@ public sealed partial class Connexion {
                         try { insert.Reinitialiser(); }
                         catch (ErreurSql e) {
                             if (contrainte == null || e.Code != contrainte.Code) throw;
+                        }
+                        if (pointOuvert && N.sqlite3_get_autocommit(db) == 0) {
+                            // Un déclencheur avec RAISE(FAIL) peut laisser des écritures partielles.
+                            if (motif != null) Lire("ROLLBACK TO ligne_csv");
+                            ExecuterCommandeLigneCsv(liberer);
+                        }
+                        if (motif == null) {
+                            if (changements == 0) ignorees++;
+                            else inserees++;
                         }
                     }
                     if (motif != null) {
@@ -246,9 +286,7 @@ public sealed partial class Connexion {
                         rejets.Write(';');
                         EcrireChampRejet(rejets, csv.ContenuBrut);
                         rejets.WriteLine();
-                        // Une erreur SQL restante peut venir d’un déclencheur avec RAISE(FAIL).
-                        // SQLite peut alors conserver une partie de l’instruction dans la transaction.
-                        if (arreter || contrainte != null || N.sqlite3_get_autocommit(db) != 0)
+                        if (o.Conflit == "Arreter" || (!toutImporter && contrainte != null) || N.sqlite3_get_autocommit(db) != 0)
                             throw new InvalidDataException("Ligne " + csv.Numero + " : " + motif);
                     }
                     if ((lues & 127) == 0) travail.Avancer(lues, inserees, ignorees, rejetees, source.Position);

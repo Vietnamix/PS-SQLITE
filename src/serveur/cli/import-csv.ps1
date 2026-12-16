@@ -6,10 +6,12 @@
     [string]$Encodage='Auto',
     [switch]$SansEntete,
     [switch]$VirguleDecimale,
-    [ValidateSet('Arreter','Ignorer','Remplacer')][string]$Conflit='Arreter',
+    [ValidateSet('Virgule','Point',',','.')][string]$SeparateurDecimal,
+    [ValidateSet('ToutImporter','Arreter','Ignorer','Remplacer')][string]$Conflit='ToutImporter',
     [switch]$ViderAvant,
     [switch]$DatesFrancaises,
     [switch]$ChaineVide,
+    [switch]$NormaliserNoms,
     [switch]$RetirerAccents,
     [switch]$StrictCsv,
     [switch]$AvecId,
@@ -20,9 +22,36 @@
     [string]$CorrespondanceCsv,
     [string]$FichierRejets
 )
+if ($ImportCsv -eq '?') {
+    @'
+Import CSV
+    -Base <base.sqlite> -ImportCsv <fichier.csv> -Table <nom> [-Mode Creer|Ajouter]
+
+    -Separateur <Auto|;|,|Tabulation|barre verticale|autre caractère>
+        Détection automatique par défaut. Entourez de guillemets le caractère donné.
+    -SeparateurDecimal <Virgule|Point>
+        Virgule par défaut, le point reste accepté. Point accepte uniquement le point.
+        Si la virgule sépare aussi les champs, écrivez par exemple "12,34".
+        -VirguleDecimale et -VirguleDecimale:$false sont aussi acceptés.
+    -SansEntete
+        Nomme les colonnes colonne_1, colonne_2, etc.
+    -NormaliserNoms
+        Normalise les noms de colonnes à créer. Par défaut, les noms de l’en-tête sont conservés.
+        -RetirerAccents normalise les noms et retire leurs accents.
+    -Conflit <ToutImporter|Arreter|Ignorer|Remplacer>
+        ToutImporter conserve les doublons acceptés par la table et poursuit après un rejet.
+        Arreter annule tout au premier rejet. Ignorer et Remplacer utilisent les politiques de SQLite.
+    -FichierRejets <chemin.csv>
+        Enregistre les lignes rejetées dans un nouveau fichier.
+
+    Autres options : -Encodage, -DatesFrancaises, -ChaineVide, -StrictCsv, -AvecId,
+    -ColonneCle, -RemplacerTable, -ViderAvant, -NomsCsv, -TypesCsv, -CorrespondanceCsv.
+'@
+    return
+}
 if ([string]::IsNullOrWhiteSpace($Base) -or [string]::IsNullOrWhiteSpace($ImportCsv) -or
     [string]::IsNullOrWhiteSpace($Table)) {
-    throw 'Indiquez -Base, -ImportCsv et -Table.'
+    throw "Indiquez -Base, -ImportCsv et -Table. Pour l’aide, utilisez -ImportCsv '?'."
 }
 if ($LectureSeule) { throw "L’import exige une base ouverte en écriture." }
 
@@ -30,10 +59,11 @@ $options = @{
     table=$Table; mode=$Mode; separateur=$Separateur; encodage=$Encodage
     sansEntete=[bool]$SansEntete; conflit=$Conflit; viderAvant=[bool]$ViderAvant
     datesFrancaises=[bool]$DatesFrancaises; chaineVide=[bool]$ChaineVide
-    retirerAccents=[bool]$RetirerAccents; strict=[bool]$StrictCsv
+    normaliserNoms=[bool]$NormaliserNoms; retirerAccents=[bool]$RetirerAccents; strict=[bool]$StrictCsv
     avecId=[bool]$AvecId; colonneCle=$ColonneCle; remplacerTable=[bool]$RemplacerTable
 }
 if ($PSBoundParameters.ContainsKey('VirguleDecimale')) { $options.virguleDecimale = [bool]$VirguleDecimale }
+if ($PSBoundParameters.ContainsKey('SeparateurDecimal')) { $options.separateurDecimal = $SeparateurDecimal }
 foreach ($paire in @{ noms=$NomsCsv; types=$TypesCsv; correspondance=$CorrespondanceCsv }.GetEnumerator()) {
     if (!$paire.Value) { continue }
     # Envelopper le tableau pour conserver un tableau vide ou à un seul élément en PowerShell 5.1.

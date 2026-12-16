@@ -9,27 +9,31 @@ using System.Text;
 
 internal sealed class OptionsImportCsv {
     public readonly string Encodage, Separateur, Table, Mode, Conflit;
-    public readonly bool SansEntete, DatesFrancaises, ChaineVide, RetirerAccents;
+    public readonly bool SansEntete, DatesFrancaises, ChaineVide, NormaliserNoms, RetirerAccents;
     public readonly bool Strict, AvecId, ViderAvant, RemplacerTable;
-    public readonly bool? VirguleDecimale;
+    public readonly bool VirguleDecimale;
     public readonly int ColonneCle;
     public readonly string[] Noms, Types, Correspondance;
 
     public OptionsImportCsv(IDictionary d) {
         Encodage = Choix(d, "encodage", "Auto", "UTF-8", "UTF-16", "UTF-16 LE", "UTF-16 BE", "Windows-1252");
-        Separateur = Choix(d, "separateur", "Auto", ";", ",", "\t", "|", "Tabulation");
+        Separateur = LireSeparateur(Texte(d["separateur"]));
         Mode = Choix(d, "mode", "Creer", "Ajouter");
-        Conflit = Choix(d, "conflit", "Arreter", "Ignorer", "Remplacer");
+        Conflit = Choix(d, "conflit", "ToutImporter", "Arreter", "Ignorer", "Remplacer");
         Table = Texte(d["table"]);
         SansEntete = Bool(d, "sansEntete");
         DatesFrancaises = Bool(d, "datesFrancaises");
         ChaineVide = Bool(d, "chaineVide");
         RetirerAccents = Bool(d, "retirerAccents");
+        NormaliserNoms = Bool(d, "normaliserNoms") || RetirerAccents;
         Strict = Bool(d, "strict");
         AvecId = Bool(d, "avecId");
         ViderAvant = Bool(d, "viderAvant");
         RemplacerTable = Bool(d, "remplacerTable");
-        if (d["virguleDecimale"] != null) VirguleDecimale = Bool(d, "virguleDecimale");
+        string decimalChoisi = Choix(d, "separateurDecimal", "", "Virgule", "Point", ",", ".");
+        VirguleDecimale = decimalChoisi == ""
+            ? d["virguleDecimale"] == null || Bool(d, "virguleDecimale")
+            : decimalChoisi == "Virgule" || decimalChoisi == ",";
         if (d["colonneCle"] != null) {
             if (!(d["colonneCle"] is long || d["colonneCle"] is int))
                 throw new ArgumentException("Indice entier attendu pour la clé primaire.");
@@ -38,6 +42,14 @@ internal sealed class OptionsImportCsv {
         Noms = Liste(d["noms"]);
         Types = Liste(d["types"]);
         Correspondance = Liste(d["correspondance"]);
+    }
+
+    static string LireSeparateur(string choix) {
+        if (String.IsNullOrEmpty(choix) || String.Equals(choix, "Auto", StringComparison.OrdinalIgnoreCase))
+            return "Auto";
+        if (String.Equals(choix, "Tabulation", StringComparison.OrdinalIgnoreCase)) return "\t";
+        if (choix.Length == 1 && !"\0\r\n\"".Contains(choix) && !Char.IsSurrogate(choix[0])) return choix;
+        throw new ArgumentException("Indiquez un seul caractère valide comme séparateur de champs.");
     }
 
     static string Texte(object valeur) {
@@ -76,10 +88,11 @@ internal sealed class ApercuImportCsv {
     public bool Tronque { get; private set; }
     public readonly List<string[]> Lignes = new List<string[]>();
     public readonly List<Hashtable> Anomalies = new List<Hashtable>();
+    public readonly List<Hashtable> NomsRepli = new List<Hashtable>();
 
     public ApercuImportCsv(SourceCsv source, OptionsImportCsv o, Action verifier) {
-        Separateur = o.Separateur == "Auto" ? source.DetecterSeparateur(verifier) :
-            o.Separateur == "Tabulation" ? '\t' : o.Separateur[0];
+        Separateur = o.Separateur == "Auto" ? source.DetecterSeparateur(verifier) : o.Separateur[0];
+        Virgule = o.VirguleDecimale;
         using (var csv = source.Lire(Separateur, verifier, false)) {
             if (!csv.Suivant()) throw new ArgumentException("Le fichier CSV est vide.");
             if (!o.SansEntete && csv.Erreur != null)
@@ -87,23 +100,18 @@ internal sealed class ApercuImportCsv {
             Entetes = csv.Champs.ToArray();
             if (o.SansEntete)
                 for (int i = 0; i < Entetes.Length; i++) Entetes[i] = "Colonne " + (i + 1);
-            var typesPoint = new int[Entetes.Length];
-            var typesVirgule = new int[Entetes.Length];
+            var types = new int[Entetes.Length];
             Alimentees = new bool[Entetes.Length];
             int budget = 2 * 1024 * 1024;
             int cellules = 100000;
-            bool virguleDetectee = false;
             for (int i = 0; i < 100 && (i == 0 && o.SansEntete || csv.Suivant()); i++) {
                 string erreur = ErreurLigne(csv, Entetes.Length);
                 if (erreur != null) Anomalies.Add(new Hashtable { {"ligne", csv.Numero}, {"motif", erreur} });
                 else {
-                    if (Separateur == ';' && !virguleDetectee)
-                        virguleDetectee = csv.Champs.Any(ValeurImportCsv.EstVirgule);
                     for (int j = 0; j < Entetes.Length; j++) {
                         string valeur = csv.Champs[j];
                         Alimentees[j] |= valeur.Length > 0;
-                        typesPoint[j] = Math.Max(typesPoint[j], ValeurImportCsv.Type(valeur, false, o.ChaineVide));
-                        typesVirgule[j] = Math.Max(typesVirgule[j], ValeurImportCsv.Type(valeur, true, o.ChaineVide));
+                        types[j] = Math.Max(types[j], ValeurImportCsv.Type(valeur, Virgule, o.ChaineVide));
                     }
                 }
                 int afficher = Math.Min(csv.Champs.Count, cellules);
@@ -119,20 +127,47 @@ internal sealed class ApercuImportCsv {
                 }
                 Lignes.Add(valeurs);
             }
-            Virgule = o.VirguleDecimale ?? virguleDetectee;
-            Noms = new string[Entetes.Length];
-            Types = new string[Entetes.Length];
-            var utilises = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < Entetes.Length; i++) {
-                string nom = Nom(Entetes[i], o.RetirerAccents);
-                if (String.IsNullOrEmpty(nom)) nom = "Colonne_" + (i + 1);
-                string unique = nom;
-                for (int suffixe = 2; !utilises.Add(unique); suffixe++) unique = nom + "_" + suffixe;
-                Noms[i] = unique;
-                int type = Virgule ? typesVirgule[i] : typesPoint[i];
-                Types[i] = type == 1 ? "INTEGER" : type == 2 ? "REAL" : "TEXT";
-            }
+            Noms = ProposerNoms(o);
+            Types = types.Select(type => type == 1 ? "INTEGER" : type == 2 ? "REAL" : "TEXT").ToArray();
         }
+    }
+
+    string[] ProposerNoms(OptionsImportCsv o) {
+        var noms = new string[Entetes.Length];
+        var reserves = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < noms.Length; i++) {
+            string nom = o.SansEntete ? "" : Entetes[i];
+            if (o.NormaliserNoms) nom = Nom(nom, o.RetirerAccents);
+            noms[i] = nom;
+            if (nom.Length > 0 && !nom.Contains("\0")) reserves.Add(Connexion.CleNomCsv(nom));
+        }
+
+        var suffixes = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < noms.Length; i++) {
+            string nom = noms[i];
+            string motif;
+            string repli;
+            string cle = Connexion.CleNomCsv(nom);
+            int suffixe;
+            bool nomValide = nom.Length > 0 && !nom.Contains("\0");
+            if (!nomValide) {
+                motif = o.SansEntete ? "En-tête absent" : nom.Length == 0 ? "Nom vide" : "Nom invalide";
+                repli = nom = "colonne_" + (i + 1);
+                suffixe = 2;
+            } else {
+                if (!suffixes.TryGetValue(cle, out suffixe)) {
+                    suffixes.Add(cle, 2);
+                    continue;
+                }
+                motif = "Nom en double";
+                repli = nom + "_" + suffixe++;
+            }
+            while (!reserves.Add(Connexion.CleNomCsv(repli))) repli = nom + "_" + suffixe++;
+            if (nomValide) suffixes[cle] = suffixe;
+            noms[i] = repli;
+            NomsRepli.Add(new Hashtable { {"colonne", i + 1}, {"nom", repli}, {"motif", motif} });
+        }
+        return noms;
     }
 
     public static string ErreurLigne(LecteurCsv csv, int largeur) {
@@ -161,7 +196,7 @@ internal sealed class ApercuImportCsv {
             table = "Import_CSV";
         return Json.Texte(new Hashtable {
             {"encodage", source.NomEncodage}, {"separateur", Separateur.ToString()}, {"taille", source.Taille},
-            {"virguleDecimale", Virgule}, {"table", table}, {"entetes", Entetes}, {"noms", Noms},
+            {"virguleDecimale", Virgule}, {"table", table}, {"entetes", Entetes}, {"noms", Noms}, {"nomsRepli", NomsRepli},
             {"types", Types}, {"lignes", Lignes}, {"anomalies", Anomalies}, {"tronque", Tronque}
         });
     }
@@ -170,12 +205,6 @@ internal sealed class ApercuImportCsv {
 internal static class ValeurImportCsv {
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     static readonly NumberFormatInfo Francais = CultureInfo.GetCultureInfo("fr-FR").NumberFormat;
-
-    public static bool EstVirgule(string texte) {
-        double valeur;
-        int i = texte.IndexOf(',');
-        return i > 0 && i < texte.Length - 1 && Reel(texte, true, out valeur);
-    }
 
     static bool Reel(string texte, bool virgule, out double nombre) {
         return Double.TryParse(texte, NumberStyles.Float, virgule && texte.IndexOf(',') >= 0 ? Francais : Invariant.NumberFormat, out nombre)
@@ -239,14 +268,14 @@ internal sealed class DestinationImportCsv {
 
 public sealed partial class Connexion {
     // SQLite compare les identifiants en ignorant la casse ASCII uniquement.
-    static string CleNomCsv(string nom) {
+    internal static string CleNomCsv(string nom) {
         var b = new StringBuilder(nom.Length);
         foreach (char c in nom) b.Append(c >= 'A' && c <= 'Z' ? (char)(c + 'a' - 'A') : c);
         return b.ToString();
     }
 
     static string CiterCsv(string nom) {
-        if (String.IsNullOrWhiteSpace(nom) || nom.Contains("\0"))
+        if (String.IsNullOrEmpty(nom) || nom.Contains("\0"))
             throw new ArgumentException("Nom de table ou de colonne vide ou invalide.");
         return "\"" + nom.Replace("\"", "\"\"") + "\"";
     }
@@ -280,8 +309,8 @@ public sealed partial class Connexion {
             PreparerAjoutCsv(a, o, p);
         }
 
-        string tactique = o.Mode == "Creer" || o.Conflit == "Arreter" ? "OR ABORT " :
-            o.Conflit == "Ignorer" ? "OR IGNORE " : "OR REPLACE ";
+        string tactique = o.Conflit == "Ignorer" ? "OR IGNORE " :
+            o.Conflit == "Remplacer" ? "OR REPLACE " : "OR ABORT ";
         string insertion = "INSERT " + tactique + "INTO " + cible;
         p.Insertion = p.Noms.Length == 0 ? insertion + " DEFAULT VALUES" :
             insertion + " (" + String.Join(", ", p.Noms.Select(CiterCsv)) + ") VALUES (" +
@@ -369,6 +398,12 @@ public sealed partial class Connexion {
     static string[] CorrespondanceCsv(string[] entetes, object[][] colonnes) {
         var resultat = new string[entetes.Length];
         var utilises = new HashSet<string>(StringComparer.Ordinal);
+        var noms = colonnes.Select(r => (string)r[1]).ToDictionary(CleNomCsv, StringComparer.Ordinal);
+        for (int i = 0; i < entetes.Length; i++) {
+            string cle = CleNomCsv(entetes[i]);
+            string nom;
+            if (noms.TryGetValue(cle, out nom) && utilises.Add(cle)) resultat[i] = nom;
+        }
         Func<string, string>[] normalisations = {
             s => s, ApercuImportCsv.SansAccents, s => ApercuImportCsv.Nom(s, true)
         };
@@ -377,7 +412,7 @@ public sealed partial class Connexion {
                 if (resultat[i] != null) continue;
                 string entete = entetes[i].Trim();
                 string cle = normaliser(entete);
-                var candidats = colonnes.Select(r => (string)r[1]).Where(n =>
+                var candidats = noms.Values.Where(n =>
                     String.Equals(normaliser(n), cle, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (candidats.Length == 1 && utilises.Add(CleNomCsv(candidats[0]))) resultat[i] = candidats[0];
             }

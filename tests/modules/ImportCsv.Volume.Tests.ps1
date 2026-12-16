@@ -36,7 +36,7 @@ Describe 'Module J1 | Volumes et annulation' {
                 } while ($limite.Elapsed.TotalSeconds -lt 180 -and $bilan.etat -in 'attente','analyse','import')
                 $bilan.etat | Should -BeExactly 'termine' -Because $bilan.erreur
                 $bilan.inserees | Should -Be $Volume
-                $verification = $session.Executer('SELECT count(*), min(code_postal), max(prix), min(date) FROM volume',$null,$null,100) | ConvertFrom-Json
+                $verification = $session.Executer('SELECT count(*), min("code postal"), max(prix), min(date) FROM volume',$null,$null,100) | ConvertFrom-Json
                 $verification.jeux[0].lignes[0][0] | Should -Be $Volume
                 $verification.jeux[0].lignes[0][1] | Should -BeExactly '01000'
                 $verification.jeux[0].lignes[0][2] | Should -Be 12.34

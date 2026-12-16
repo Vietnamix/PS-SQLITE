@@ -29,10 +29,10 @@
       const tableContexte = this.props.donnees?.table || "";
       return {
         etape:0, sourceMode:"chemin", chemin:"", fichier:null, source:null, apercu:null, jeu:null,
-        lecture:{separateur:"Auto", encodage:"Auto", decimales:"Auto", sansEntete:false,
-          datesFrancaises:false, chaineVide:false, retirerAccents:false}, sale:false,
+        lecture:{separateur:"Auto", autreSeparateur:"", encodage:"Auto", separateurDecimal:"Virgule", sansEntete:false,
+          datesFrancaises:false, chaineVide:false, noms:"Originaux"}, sale:false,
         mode:tableContexte ? "Ajouter" : "Creer", table:tableContexte, tables:[], colonnes:[],
-        noms:[], types:[], cle:"", strict:false, conflit:"Arreter", mapping:null,
+        noms:[], types:[], cle:"", strict:false, conflit:"ToutImporter", mapping:null,
         vider:false, confirmerVidage:false, confirmerRemplacement:false, plan:null,
         bilan:null, annulation:false, attente:false, erreur:""
       };
@@ -63,9 +63,9 @@
     }
 
     lecture() {
-      const {decimales, ...options} = this.state.lecture;
-      if (decimales !== "Auto") options.virguleDecimale = decimales === "Oui";
-      return options;
+      const {separateur, autreSeparateur, noms, ...options} = this.state.lecture;
+      return {...options, separateur:separateur === "Autre" ? autreSeparateur : separateur,
+        normaliserNoms:noms !== "Originaux", retirerAccents:noms === "SansAccents"};
     }
 
     async apercu(nouvelleSource) {
@@ -81,7 +81,7 @@
         if (this.ferme) return;
         const options = this.state.lecture;
         const jeu = {
-          colonnes:apercu.entetes.map((n, i) => (n || apercu.noms[i]) + " · " + apercu.types[i]),
+          colonnes:apercu.noms.map((n, i) => n + " · " + apercu.types[i]),
           lignes:apercu.lignes.map(r => r.map(v => v === "" && !options.chaineVide ? null : v))
         };
         this.setState({etape:1, apercu, jeu, sale:false, plan:null, mapping:null,
@@ -91,10 +91,9 @@
 
     options(mode = this.state.mode, table = this.state.table, mapping = this.state.mapping) {
       const s = this.state;
-      const lecture = {...this.lecture(), encodage:s.apercu.encodage, separateur:s.apercu.separateur,
-        virguleDecimale:s.apercu.virguleDecimale};
+      const lecture = {...this.lecture(), encodage:s.apercu.encodage, separateur:s.apercu.separateur, conflit:s.conflit};
       if (mode === "Ajouter") return {...lecture, mode, table, correspondance:mapping,
-        conflit:s.conflit, viderAvant:s.vider && s.confirmerVidage};
+        viderAvant:s.vider && s.confirmerVidage};
       return {...lecture, mode, table, noms:s.noms, types:s.types, strict:s.strict, avecId:s.cle === "id",
         colonneCle:s.cle && s.cle !== "id" ? Number(s.cle) : 0, remplacerTable:s.confirmerRemplacement};
     }
@@ -208,21 +207,28 @@
     pageApercu() {
       const {apercu:a, jeu, lecture:o} = this.state;
       const changer = (cle, valeur) => this.setState({lecture:{...this.state.lecture, [cle]:valeur}, sale:true});
-      const sep = t.separateurs.find(([v]) => v === (a.separateur === "\t" ? "Tabulation" : a.separateur))[1];
+      const sep = t.separateurs.find(([v]) => v === (a.separateur === "\t" ? "Tabulation" : a.separateur))?.[1] ||
+        t.separateurPersonnalise(a.separateur);
       return [
         h("div", {class:"import-csv-champs"},
           champ(t.sep, select(o.separateur, v => changer("separateur", v), t.separateurs)),
+          o.separateur === "Autre" && champ(t.autreSeparateur,
+            saisie(o.autreSeparateur, v => changer("autreSeparateur", v), {maxLength:1})),
           champ(t.enc, select(o.encodage, v => changer("encodage", v), t.encodages)),
-          champ(t.virgule, select(o.decimales, v => changer("decimales", v), t.decimales))),
+          champ(t.decimal, select(o.separateurDecimal, v => changer("separateurDecimal", v), t.decimales))),
+        (o.separateur === "," || o.separateur === "Auto" && a.separateur === ",") && o.separateurDecimal === "Virgule" &&
+          h("small", {class:"champ-aide"}, t.virgulesAide),
         h("div", {class:"import-csv-champs"},
           caseACocher(t.sansEntete, o.sansEntete, v => changer("sansEntete", v)),
           caseACocher(t.dates, o.datesFrancaises, v => changer("datesFrancaises", v)),
           caseACocher(t.vides, o.chaineVide, v => changer("chaineVide", v)),
-          caseACocher(t.accents, o.retirerAccents, v => changer("retirerAccents", v))),
+          champ(t.noms, select(o.noms, v => changer("noms", v), t.optionsNoms))),
         h("div", {class:"ligne"}, h("span", null, t.formatDetecte(a.encodage, sep, a.virguleDecimale)),
           h("span", {class:"pousse"}), h("span", null, t.resumeApercu(a.lignes.length))),
         h("div", {class:"import-csv-apercu"}, h(this.props.contexte.Grille, {jeu})),
         a.tronque && h("small", {class:"champ-aide"}, t.apercuTronque),
+        a.nomsRepli.length > 0 && alerte(h("ul", null, a.nomsRepli.map(e =>
+          h("li", {key:e.colonne}, t.nomRepli(e.colonne, e.nom, e.motif))))),
         a.anomalies.length > 0 && alerte(h("ul", null, a.anomalies.map(e => h("li", {key:e.ligne}, t.ligne(e.ligne, e.motif)))))
       ];
     }
@@ -266,11 +272,12 @@
           h("div", null, caseACocher(t.strict, s.strict, strict => {
             const types = s.types.map(v => v === "ANY" && !strict ? "TEXT" : v);
             this.setState({strict, types, plan:null});
-          }, !strictDispo), !strictDispo && h("small", {class:"champ-aide"}, t.strictIndisponible))) :
-          h("div", {class:"import-csv-champs"},
-            champ(t.conflit, select(s.conflit, v => this.regler("conflit", v), t.conflits)),
-            caseACocher(t.vider, s.vider, v => this.setState({vider:v, confirmerVidage:false}))),
-        !creer && s.conflit === "Remplacer" && alerte(t.avertRemplacer),
+          }, !strictDispo), !strictDispo && h("small", {class:"champ-aide"}, t.strictIndisponible))) : null,
+        h("div", {class:"import-csv-champs"},
+          champ(t.conflit, select(s.conflit, v => this.regler("conflit", v), t.conflits)),
+          !creer && caseACocher(t.vider, s.vider, v => this.setState({vider:v, confirmerVidage:false}))),
+        s.conflit === "ToutImporter" && h("small", {class:"champ-aide"}, t.toutImporterAide),
+        s.conflit === "Remplacer" && alerte(t.avertRemplacer),
         !creer && s.vider && caseACocher(t.confirmerVidage, s.confirmerVidage, v => this.setState({confirmerVidage:v})),
         creer && s.plan?.remplacement && caseACocher(t.confirmerRemplacement, s.confirmerRemplacement,
           v => this.setState({confirmerRemplacement:v})),
@@ -305,7 +312,8 @@
       const btn = (label, action, disabled = false) => bouton(label, action, "btn-principal", s.attente || disabled);
       switch (s.etape) {
         case 0: return btn(t.suivant, () => this.apercu(true), s.sourceMode === "chemin" ? !s.chemin.trim() : !s.fichier);
-        case 1: return s.sale ? btn(t.actualiser, () => this.apercu(false)) : btn(t.suivant, () => this.allerDestination());
+        case 1: return s.sale ? btn(t.actualiser, () => this.apercu(false),
+          s.lecture.separateur === "Autre" && !s.lecture.autreSeparateur) : btn(t.suivant, () => this.allerDestination());
         case 2: return s.plan ?
           btn(t.importer, () => this.demarrer(), s.vider && s.mode === "Ajouter" && !s.confirmerVidage ||
             s.plan.remplacement && !s.confirmerRemplacement) :

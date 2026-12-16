@@ -44,13 +44,13 @@ Describe 'Module J1 | Lecture et import CSV' {
         $apercu.encodage | Should -BeExactly $Encodage
         $apercu.separateur | Should -BeExactly ';'
         $apercu.virguleDecimale | Should -BeTrue
-        $apercu.noms[1] | Should -BeExactly 'code_postal'
+        $apercu.noms[1] | Should -BeExactly 'code postal'
         $apercu.types[1] | Should -BeExactly 'TEXT'
         $apercu.types[2] | Should -BeExactly 'REAL'
         $bilan = Attendre-BilanCsv (Demarrer-Csv $source $options)
         $bilan.etat | Should -BeExactly 'termine' -Because $bilan.erreur
         $bilan.inserees | Should -Be 2
-        $lignes = Lire-ResultatCsv 'SELECT nom,code_postal,prix,date,note,typeof(prix) FROM clients ORDER BY rowid'
+        $lignes = Lire-ResultatCsv 'SELECT nom,"code postal",prix,date,note,typeof(prix) FROM clients ORDER BY rowid'
         $lignes[0][0] | Should -BeExactly 'Élodie'
         $lignes[0][1] | Should -BeExactly '01000'
         $lignes[0][2] | Should -Be 12.34
@@ -87,6 +87,73 @@ Describe 'Module J1 | Lecture et import CSV' {
         (Lire-ResultatCsv 'SELECT Etiquette, Quantite FROM thés')[0][1] | Should -Be 120
     }
 
+    It 'conserve les en-têtes tels quels et annonce les noms de repli sans écraser un nom réel' {
+        $source = Join-Path $TestDrive 'en-tetes.csv'
+        $entete = '"  RéF du Client  ";"Nom ""visible""";NOM;nom;nom_2;;colonne_6;É;é;" "'
+        [IO.File]::WriteAllText($source, "$entete`n1;2;3;4;5;6;7;8;9;10")
+        $options = @{table='cible'}
+        $apercu = $session.ApercuCsv($source,$null,$null,$options) | ConvertFrom-Json
+        $attendus = '  RéF du Client  ', 'Nom "visible"', 'NOM', 'nom_3', 'nom_2', 'colonne_6_2', 'colonne_6', 'É', 'é', ' '
+        ($apercu.noms -join '|') | Should -BeExactly ($attendus -join '|')
+        ($apercu.nomsRepli.colonne -join ',') | Should -BeExactly '4,6'
+        $apercu.nomsRepli[0].motif | Should -BeExactly 'Nom en double'
+        $apercu.nomsRepli[1].motif | Should -BeExactly 'Nom vide'
+        $plan = $session.PlanImportCsv($source,$null,$options) | ConvertFrom-Json
+        $plan.creation | Should -Match '"  RéF du Client  " INTEGER'
+        $plan.creation | Should -Match '"Nom ""visible""" INTEGER'
+        (Attendre-BilanCsv (Demarrer-Csv $source $options)).etat | Should -BeExactly 'termine'
+        ((Lire-ResultatCsv 'PRAGMA table_info(cible)') | ForEach-Object { $_[1] }) -join '|' |
+            Should -BeExactly ($attendus -join '|')
+        (Lire-ResultatCsv 'SELECT "  RéF du Client  ", "Nom ""visible""", "É", "é", " " FROM cible')[0] -join ',' |
+            Should -BeExactly '1,2,8,9,10'
+        $options.mode = 'Ajouter'
+        $plan = $session.PlanImportCsv($source,$null,$options) | ConvertFrom-Json
+        $plan.correspondance[0] | Should -BeExactly '  RéF du Client  '
+        $plan.correspondance[7] | Should -BeExactly 'É'
+        $plan.correspondance[8] | Should -BeExactly 'é'
+    }
+
+    It 'normalise les noms à la demande en conservant les accents' {
+        $source = Join-Path $TestDrive 'normaliser.csv'
+        [IO.File]::WriteAllText($source, "  ÉTÉ chaud !  ;Réf.`n1;2")
+        $options = @{table='cible';normaliserNoms=$true}
+        $apercu = $session.ApercuCsv($source,$null,$null,$options) | ConvertFrom-Json
+        ($apercu.noms -join ',') | Should -BeExactly 'ÉTÉ_chaud__,Réf_'
+        (Attendre-BilanCsv (Demarrer-Csv $source $options)).etat | Should -BeExactly 'termine'
+        (Lire-ResultatCsv 'SELECT "ÉTÉ_chaud__", "Réf_" FROM cible')[0] -join ',' | Should -BeExactly '1,2'
+    }
+
+    It 'accepte la virgule décimale par défaut avec <Separateur> et propose le point seul' -TestCases @(
+        @{ Separateur=','; Choix='Auto' }
+        @{ Separateur="`t"; Choix='Tabulation' }
+        @{ Separateur='|'; Choix='Auto' }
+        @{ Separateur='^'; Choix='^' }
+    ) {
+        param($Separateur,$Choix)
+        $source = Join-Path $TestDrive 'decimales.csv'
+        $entete = @('nom','prix','ancien') -join $Separateur
+        $ligne = @('Léa','"12,34"','7.50') -join $Separateur
+        [IO.File]::WriteAllText($source, "$entete`n$ligne")
+        $options = @{table='cible';separateur=$Choix}
+        $apercu = $session.ApercuCsv($source,$null,$null,$options) | ConvertFrom-Json
+        $apercu.separateur | Should -BeExactly $Separateur
+        $apercu.virguleDecimale | Should -BeTrue
+        ($apercu.types -join ',') | Should -BeExactly 'TEXT,REAL,REAL'
+        (Attendre-BilanCsv (Demarrer-Csv $source $options)).etat | Should -BeExactly 'termine'
+        $ligneInseree = (Lire-ResultatCsv 'SELECT prix, ancien, typeof(prix) FROM cible')[0]
+        $ligneInseree[0] | Should -Be 12.34
+        $ligneInseree[1] | Should -Be 7.5
+        $ligneInseree[2] | Should -BeExactly 'real'
+
+        $options.table = 'point'
+        $options.separateurDecimal = 'Point'
+        $apercu = $session.ApercuCsv($source,$null,$null,$options) | ConvertFrom-Json
+        $apercu.virguleDecimale | Should -BeFalse
+        ($apercu.types -join ',') | Should -BeExactly 'TEXT,TEXT,REAL'
+        (Attendre-BilanCsv (Demarrer-Csv $source $options)).etat | Should -BeExactly 'termine'
+        (Lire-ResultatCsv 'SELECT prix, typeof(prix) FROM point')[0] -join '|' | Should -BeExactly '12,34|text'
+    }
+
     It 'lit UTF-16 grand-boutiste, la barre verticale, les champs vides et les noms modifiés sans en-tête' {
         $source = Join-Path $TestDrive 'noms.csv'
         [IO.File]::WriteAllText($source,"Léa||9`r`nNoé|b|3",[Text.Encoding]::BigEndianUnicode)
@@ -95,6 +162,8 @@ Describe 'Module J1 | Lecture et import CSV' {
         $apercu.encodage | Should -BeExactly 'UTF-16 BE'
         $apercu.separateur | Should -BeExactly '|'
         $apercu.lignes.Count | Should -Be 2
+        ($apercu.noms -join ',') | Should -BeExactly 'colonne_1,colonne_2,colonne_3'
+        ($apercu.nomsRepli.colonne -join ',') | Should -BeExactly '1,2,3'
         $bilan = Attendre-BilanCsv (Demarrer-Csv $source $options)
         $bilan.etat | Should -BeExactly 'termine' -Because $bilan.erreur
         $lignes = Lire-ResultatCsv "SELECT Prénom,note,typeof(note),clé FROM essai WHERE clé=9"
@@ -128,7 +197,7 @@ Describe 'Module J1 | Lecture et import CSV' {
 
     It 'rétablit la table et ses données si le remplacement confirmé échoue' {
         $null = $session.Executer('CREATE TABLE cible(ancien TEXT); INSERT INTO cible VALUES (''à préserver'');',$null,$null,100)
-        $bilan = Attendre-BilanCsv (Demarrer-Csv (Join-Path $csv 'cas-limites.csv') @{table='cible';remplacerTable=$true})
+        $bilan = Attendre-BilanCsv (Demarrer-Csv (Join-Path $csv 'cas-limites.csv') @{table='cible';remplacerTable=$true;conflit='Arreter'})
         $bilan.etat | Should -Be 'echec'
         $bilan.inserees | Should -Be 0
         (Lire-ResultatCsv 'SELECT ancien FROM cible')[0][0] | Should -BeExactly 'à préserver'
@@ -138,10 +207,63 @@ Describe 'Module J1 | Lecture et import CSV' {
         $source = Join-Path $TestDrive 'cles.csv'
         [IO.File]::WriteAllText($source,"id;note`n1;une ligne`n;clé manquante")
         $bilan = Attendre-BilanCsv (Demarrer-Csv $source @{table='cible';colonneCle=1})
-        $bilan.etat | Should -BeExactly 'echec'
+        $bilan.etat | Should -BeExactly 'termine'
         $bilan.rejetees | Should -Be 1
-        $bilan.erreur | Should -Match 'clé primaire'
-        (Lire-ResultatCsv "SELECT count(*) FROM sqlite_master WHERE name='cible'")[0][0] | Should -Be 0
+        $bilan.inserees | Should -Be 1
+        $bilan.rejets | Should -BeTrue
+        (Lire-ResultatCsv 'SELECT id FROM cible')[0][0] | Should -Be 1
+    }
+
+    It 'conserve les doublons en création et en ajout par défaut' {
+        $source = Join-Path $TestDrive 'doublons-libres.csv'
+        [IO.File]::WriteAllText($source,"id;note`n1;identique`n1;identique")
+        $options = @{table='cible'}
+        $bilan = Attendre-BilanCsv (Demarrer-Csv $source $options)
+        $bilan.inserees | Should -Be 2
+        $options.mode = 'Ajouter'
+        $bilan = Attendre-BilanCsv (Demarrer-Csv $source $options)
+        $bilan.etat | Should -BeExactly 'termine'
+        $bilan.inserees | Should -Be 2
+        $bilan.rejetees | Should -Be 0
+        $bilan.ignorees | Should -Be 0
+        (Lire-ResultatCsv 'SELECT count(*) FROM cible WHERE id=1 AND note=''identique''')[0][0] | Should -Be 4
+    }
+
+    It 'consigne les cinq contraintes et poursuit avec une clé étrangère <TypeCle>' -TestCases @(
+        @{ TypeCle='immédiate'; Clause='' }
+        @{ TypeCle='différée'; Clause=' DEFERRABLE INITIALLY DEFERRED' }
+    ) {
+        param($TypeCle,$Clause)
+        $null = $session.Executer(@"
+CREATE TABLE parent (id INTEGER PRIMARY KEY);
+INSERT INTO parent VALUES (1);
+CREATE TABLE cible (id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK, code TEXT UNIQUE ON CONFLICT IGNORE,
+  note TEXT NOT NULL, score INTEGER CHECK(score > 0), ref INTEGER REFERENCES parent(id)$Clause);
+"@,$null,$null,100)
+        $source = Join-Path $TestDrive 'contraintes.csv'
+        [IO.File]::WriteAllText($source, @'
+id;code;note;score;ref
+1;A;avant;1;1
+1;B;doublon de clé;1;1
+2;A;doublon de code;1;1
+2;B;;1;1
+2;B;score invalide;0;1
+2;B;parent absent;1;99
+2;B;après;1;1
+'@)
+        $travail = Demarrer-Csv $source @{table='cible';mode='Ajouter'}
+        $bilan = Attendre-BilanCsv $travail
+        $bilan.etat | Should -BeExactly 'termine' -Because $bilan.erreur
+        $bilan.inserees | Should -Be 2
+        $bilan.ignorees | Should -Be 0
+        $bilan.rejetees | Should -Be 5
+        $lecture = [IO.StreamReader]::new($travail.OuvrirRejets())
+        try { $rejets = $lecture.ReadToEnd() | ConvertFrom-Csv -Delimiter ';' } finally { $lecture.Dispose() }
+        ($rejets.ligne -join ',') | Should -BeExactly '3,4,5,6,7'
+        $rejets[4].contenu | Should -BeExactly '2;B;parent absent;1;99'
+        ($rejets.motif -join '|') | Should -Match 'UNIQUE.*UNIQUE.*NOT NULL.*CHECK.*(FOREIGN KEY|clé étrangère)'
+        ((Lire-ResultatCsv 'SELECT note FROM cible ORDER BY id') | ForEach-Object { $_[0] }) -join ',' |
+            Should -BeExactly 'avant,après'
     }
 
     It 'applique la politique <Conflit> et prend les valeurs par défaut des colonnes non mappées' -TestCases @(
@@ -183,7 +305,7 @@ Describe 'Module J1 | Lecture et import CSV' {
         $source = Join-Path $csv 'cas-limites.csv'
         $a = $session.ApercuCsv($source,$null,$null,@{}) | ConvertFrom-Json
         @($a.anomalies | ForEach-Object ligne) -join ',' | Should -BeExactly '4,5,6'
-        $bilan = Attendre-BilanCsv (Demarrer-Csv $source @{table='cible';mode='Ajouter';viderAvant=$true})
+        $bilan = Attendre-BilanCsv (Demarrer-Csv $source @{table='cible';mode='Ajouter';viderAvant=$true;conflit='Arreter'})
         $bilan.etat | Should -Be 'echec'
         $bilan.lues | Should -Be 2
         $bilan.rejetees | Should -Be 1
@@ -217,22 +339,29 @@ Describe 'Module J1 | Lecture et import CSV' {
         (Lire-ResultatCsv 'SELECT count(*) FROM garde')[0][0] | Should -Be 0
     }
 
-    It "annule les effets d'un déclencheur avec RAISE(FAIL) sous Ignorer" {
+    It "annule les effets d'un déclencheur avec RAISE(FAIL) sous <Conflit>" -TestCases @(
+        @{Conflit='Ignorer'; Etat='echec'; Ids=''}
+        @{Conflit='ToutImporter'; Etat='termine'; Ids='1,3'}
+    ) {
+        param($Conflit,$Etat,$Ids)
         $sql = @"
 CREATE TABLE cible(identifiant INTEGER);
 CREATE TABLE journal(identifiant INTEGER);
 CREATE TRIGGER controle AFTER INSERT ON cible BEGIN
   INSERT INTO journal VALUES(new.identifiant);
-  SELECT RAISE(FAIL, 'refus du déclencheur');
+  SELECT RAISE(FAIL, 'refus du déclencheur') WHERE new.identifiant = 2;
 END;
 "@
         $null = $session.Executer($sql,$null,$null,100)
         $source = Join-Path $TestDrive 'declencheur.csv'
-        [IO.File]::WriteAllText($source,"identifiant`n1")
-        $bilan = Attendre-BilanCsv (Demarrer-Csv $source @{table='cible';mode='Ajouter';conflit='Ignorer'})
-        $bilan.etat | Should -BeExactly 'echec'
+        [IO.File]::WriteAllText($source,"identifiant`n1`n2`n3")
+        $bilan = Attendre-BilanCsv (Demarrer-Csv $source @{table='cible';mode='Ajouter';conflit=$Conflit})
+        $bilan.etat | Should -BeExactly $Etat -Because $bilan.erreur
         $bilan.rejetees | Should -Be 1
-        (Lire-ResultatCsv 'SELECT (SELECT count(*) FROM cible), (SELECT count(*) FROM journal)')[0] -join ',' | Should -Be '0,0'
+        foreach ($table in 'cible','journal') {
+            ((Lire-ResultatCsv "SELECT identifiant FROM $table ORDER BY identifiant") | ForEach-Object { $_[0] }) -join ',' |
+                Should -BeExactly $Ids
+        }
     }
 
     It 'exerce les routes authentifiées, le téléversement, le plan, la progression et les rejets' {
@@ -246,7 +375,7 @@ END;
                 [IO.File]::ReadAllBytes((Join-Path $csv 'cas-limites.csv')))
             $envoi.StatusCode | Should -Be 200
             $charge = $envoi.Texte | ConvertFrom-Json
-            $objet = @{id=$session.Id; televersement=$charge.id; nom='Épreuve.csv'; options=@{table='destination';mode='Ajouter';conflit='Ignorer'}}
+            $objet = @{id=$session.Id; televersement=$charge.id; nom='Épreuve.csv'; options=@{table='destination';mode='Ajouter'}}
             $apercu = Invoke-PsSqliteJson $etat /api/modules/import-csv/apercu $objet
             $apercu.table | Should -BeExactly 'Épreuve'
             $plan = Invoke-PsSqliteJson $etat /api/modules/import-csv/plan $objet
@@ -275,6 +404,23 @@ END;
         & $dist @commun -Mode Ajouter -ViderAvant -Conflit Ignorer | Out-Null
         (Lire-ResultatCsv 'SELECT count(*) FROM cli')[0][0] | Should -Be 2
         { & $dist @commun -Mode Creer } | Should -Throw '*remplacement de la table*'
+    }
+
+    It "affiche l’aide CLI et applique les nouveaux paramètres et défauts" {
+        $aide = & $dist -ImportCsv '?'
+        $aide | Should -Match 'SeparateurDecimal'
+        $aide | Should -Match 'ToutImporter'
+        $source = Join-Path $TestDrive 'cli-decimales.csv'
+        [IO.File]::WriteAllText($source, 'Identifiant,Prix TTC' + "`n" + '1,"12,34"' + "`n" + '1,"15,00"' + "`n" + '2,"17,50"')
+        $commun = @{Base=$base; DossierTemporaire=$TestDrive; ImportCsv=$source; Separateur=','}
+        $rejets = Join-Path $TestDrive 'rejets-cli.csv'
+        & $dist @commun -Table cli -ColonneCle 1 -FichierRejets $rejets | Out-Null
+        (Lire-ResultatCsv 'SELECT "Prix TTC", typeof("Prix TTC") FROM cli ORDER BY Identifiant')[0][0] | Should -Be 12.34
+        (Import-Csv $rejets -Delimiter ';').ligne | Should -BeExactly '3'
+
+        & $dist @commun -Table point -SeparateurDecimal Point -NormaliserNoms -Conflit ToutImporter | Out-Null
+        (Lire-ResultatCsv 'SELECT count(*), min(Prix_TTC), typeof(min(Prix_TTC)) FROM point')[0] -join '|' |
+            Should -BeExactly '3|12,34|text'
     }
 
     It 'importe par HTTP réel et libère le port à la fermeture' {
