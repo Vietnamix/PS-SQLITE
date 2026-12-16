@@ -7,8 +7,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public sealed class ErreurSql : Exception {
-    public readonly int Code, Position;
-    public ErreurSql(int code, string message, int position) : base(message) {
+    public readonly int Code, Position, CodeEtendu;
+    public ErreurSql(int code, string message, int position, int etendu = 0) : base(message) {
+        CodeEtendu = etendu == 0 ? code : etendu;
         Code = code;
         Position = position;
     }
@@ -79,7 +80,8 @@ public sealed partial class Connexion : IDisposable {
             catch (EntryPointNotFoundException) { }
         }
         if (rc == 9) message = "Requête interrompue.";
-        throw new ErreurSql(rc,message,pos < 0 ? -1 : debut + pos);
+        int etendu = db == IntPtr.Zero ? rc : N.sqlite3_extended_errcode(db);
+        throw new ErreurSql(rc,message,pos < 0 ? -1 : debut + pos,etendu);
     }
 
     static readonly IntPtr transient = new IntPtr(-1);
@@ -115,7 +117,8 @@ public sealed partial class Connexion : IDisposable {
 
     // Le curseur et les pointeurs ne quittent jamais le thread propriétaire.
     void Parcourir(string sql, IDictionary noms, object[] valeurs, int plafond,
-                   Action<IntPtr,int> debutJeu, Action<IntPtr,int> ligne) {
+                   Action<IntPtr,int> debutJeu, Action<IntPtr,int> ligne,
+                   Action<int> avant = null, Action<int> apres = null) {
         if (db == IntPtr.Zero) throw new ObjectDisposedException("Connexion");
         if (String.IsNullOrWhiteSpace(sql) || sql.Contains("\0")) throw new ArgumentException("SQL vide ou invalide.");
         IntPtr z = N.Utf8(sql);
@@ -123,9 +126,10 @@ public sealed partial class Connexion : IDisposable {
             IntPtr cur = z;
             int k = 0;
             while (Marshal.ReadByte(cur) != 0) {
-                if (annule) throw new ErreurSql(9,"Requête interrompue.",-1);
                 IntPtr st, suite;
                 int debut = (int)(cur.ToInt64()-z.ToInt64());
+                if (avant != null) avant(debut);
+                VerifierAnnulation();
                 Verifier(N.sqlite3_prepare_v2(db,cur,-1,out st,out suite),debut);
                 cur = suite;
                 if (st == IntPtr.Zero) continue;
@@ -157,6 +161,7 @@ public sealed partial class Connexion : IDisposable {
                 }
                 // RETURNING peut encore signaler une erreur à la clôture au plafond.
                 Verifier(N.sqlite3_finalize(st),debut);
+                if (apres != null) apres((int)(cur.ToInt64()-z.ToInt64()));
             }
         } finally { N.Free(z); }
     }
@@ -177,15 +182,18 @@ public sealed partial class Connexion : IDisposable {
         if (plafond < 1 || plafond > 100000) throw new ArgumentException("Plafond hors limites.");
         var chrono = Stopwatch.StartNew();
         var b = new StringBuilder("{\"jeux\":[");
-        int nombre = 0, jeux = 0;
-        Action terminer = delegate {
-            if (jeux > 0) b.Append("],\"nombre\":").Append(nombre).Append(",\"plafondAtteint\":")
-                .Append(nombre == plafond ? "true}" : "false}");
-        };
+        EcrireJeux(b,sql,noms,valeurs,plafond,null,null);
+        b.Append("],\"modifications\":").Append(N.sqlite3_changes(db)).Append(",\"dernierId\":");
+        Json.Ajouter(b,N.sqlite3_last_insert_rowid(db));
+        return b.Append(",\"dureeMs\":").Append(chrono.ElapsedMilliseconds).Append('}').ToString();
+    }
+
+    void EcrireJeux(StringBuilder b, string sql, IDictionary noms, object[] valeurs, int plafond,
+                    Action<int> avant, Action<int> apres) {
+        int nombre = -1, jeux = 0;
         Parcourir(sql,noms,valeurs,plafond,
             delegate(IntPtr st,int n) {
                 if (n == 0) return;
-                terminer();
                 if (jeux++ > 0) b.Append(',');
                 nombre = 0;
                 b.Append("{\"colonnes\":[");
@@ -204,11 +212,14 @@ public sealed partial class Connexion : IDisposable {
                     if (b.Length > 32*1024*1024) throw new ArgumentException("Résultat trop volumineux. Réduisez le plafond.");
                 }
                 b.Append(']');
+            },avant,delegate(int fin) {
+                if (nombre >= 0) {
+                    b.Append("],\"nombre\":").Append(nombre).Append(",\"plafondAtteint\":")
+                        .Append(nombre == plafond ? "true}" : "false}");
+                    nombre = -1;
+                }
+                if (apres != null) apres(fin);
             });
-        terminer();
-        b.Append("],\"modifications\":").Append(N.sqlite3_changes(db)).Append(",\"dernierId\":");
-        Json.Ajouter(b,N.sqlite3_last_insert_rowid(db));
-        return b.Append(",\"dureeMs\":").Append(chrono.ElapsedMilliseconds).Append('}').ToString();
     }
 }
 }

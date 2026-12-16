@@ -127,3 +127,21 @@ Les erreurs du gestionnaire contiennent `erreur`, `code` SQLite (0 pour une erre
 | 413 | Taille excessive ou inconnue |
 | 415 | Type de contenu incorrect |
 | 503 | 64 demandes déjà prises en charge. La boucle d’écoute refuse la demande sans corps JSON |
+
+## Fenêtres de requête
+
+Les routes du module `requete` reçoivent des POST JSON authentifiés. Le champ `id` désigne la session de la base dans l’explorateur. Une connexion enfant appartient exclusivement à cette base et ne figure pas dans `GET /api/sessions`. La fermeture de la base ou du serveur interrompt et libère aussi ces connexions.
+
+| Route sous `/api/modules/requete/` | Entrée | Réponse |
+| --- | --- | --- |
+| `ouvrir` | `{id}` | Session enfant avec son propre `id`, le même fichier et le mode de lecture effectif de la base. Utiliser cet identifiant enfant comme `onglet` ensuite. |
+| `executer` | `{id, onglet, sql}` et éventuellement `debut`, `fin`, `courante`, `plafond` | `{jeux, messages, transaction, acces, dureeMs}` |
+| `etat` | `{id, onglet}` | `{transaction, acces}` sur le thread propriétaire |
+| `interrompre` | `{id, onglet}` | `{interrompu}` pour le travail en cours |
+| `fermer` | `{id, onglet}` | `{}` après libération. Une transaction non validée est annulée. |
+
+Envoyer le texte entier dans `sql`. Les décalages de ce module sont en **unités UTF-16** à partir de zéro, comme dans une zone de texte JavaScript. Le segment commence à `debut` inclus et se termine à `fin` exclue. Une sélection vide ou absente exécute tout. Avec `courante:true`, `debut` désigne le curseur. Le plafond commun vaut 1 000 par défaut. Les commandes de transaction passent par `executer` avec `sql` égal à `COMMIT` ou `ROLLBACK`.
+
+Le serveur renvoie un bilan HTTP 200 même en cas d’erreur d’instruction. Vérifier `messages` avant de conclure au succès. Le lot s’arrête à la première erreur et conserve les jeux terminés. Chaque message contient `debut`, `texte` (au plus 120 unités), `modifications`, `dureeMs` et `fin` au format ISO 8601. Une erreur ajoute `erreur`, `code`, `codeEtendu` et `position` dans le texte entier, ou -1 si indisponible. Les entrées invalides et les sessions absentes suivent les statuts habituels 400 et 404. La route commune `/api/executer` conserve sa convention en octets UTF-8.
+
+`transaction` indique si la validation automatique est désactivée. Le champ `acces` distingue 0 sans accès actif, 1 en lecture et 2 en écriture. Juste après BEGIN, `transaction` peut être vrai avec `acces` à 0. Voir aussi le [guide des fenêtres SQL](REQUETE.md).

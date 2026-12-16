@@ -66,3 +66,8 @@
   .barre-outils,.barre-etat { overflow-x:auto; }
 }
 .picto { display:inline-flex; flex:none; } .grille-hote { display:flex; flex:1; min-height:0; } .picto[data-nom="cle-primaire"] {color:var(--ic-cle);}
+
+.barre-outils { overflow-x:auto; scrollbar-width:thin; }
+.onglet-selection { min-width:0; }
+.barre-etat .etat-segment:not(.chemin) { flex-shrink:0; }
+.barre-etat { overflow-x:auto; scrollbar-width:thin; }

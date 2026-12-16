@@ -92,3 +92,21 @@ param([string]$Requete,[string]$Separateur=';')
 ```
 
 `-Page` sélectionne un chemin sur le serveur local après authentification. `-Action` et `-FichierAction` acceptent du JavaScript exécuté dans la page. `-Attendre` reçoit une condition JavaScript facultative. `-Nom` choisit le nom du PNG et `-Sortie` son dossier, par défaut `captures` sous `-Travail`. `-Script` permet d’utiliser un assemblage privé. Les ports de test et de contrôle doivent être distincts et compris entre 8780 et 8789.
+
+## Commandes et fermeture des documents
+
+Les modules peuvent fournir des actions de barre avec `raccourci(evenement)`. La première action disponible dont le prédicat renvoie vrai reçoit la commande. L’action de menu marquée `premieresLignes:true` reçoit également le clic sur une table ou une vue de l’explorateur ou du catalogue.
+
+`contexte.disponible()` vérifie la présence de la base et l’absence de chargement ou de fermeture. `await contexte.activerSession()` sélectionne la base ciblée. Vérifier `contexte.estActive()` après une ouverture asynchrone. `contexte.actualiserDocument()` relance le rendu commun, notamment celui des onglets et de la barre d’état.
+
+Chaque définition d’onglet peut ajouter les fonctions suivantes. Voir `src/front/modules/requete.js` pour un exemple.
+
+| Fonction | Contrat |
+| --- | --- |
+| `etat(donnees)` | Retourne les indicateurs `modifie` et `avertir`, le libellé `transaction` si ouverte, le `statut`, la `duree` en ms et le nombre de `lignes`. |
+| `clavier(evenement,donnees)` | Renvoie vrai si l’onglet actif prend la touche en charge. |
+| `avantFermeture(donnees)` | Peut être asynchrone. Renvoie faux pour conserver tous les documents, vrai pour autoriser la fermeture, ou une fonction à attendre après accord sur tous les documents. Lever une erreur bloque la fermeture. |
+| `liberer(donnees)` | Libère les ressources avant retrait du document. La fermeture attend son résultat. |
+| `depart(donnees)` | Dernière tentative de libération sur `pagehide` hors mise en cache. Le navigateur ne garantit pas la livraison. |
+
+Le socle interroge les documents concernés pour une fermeture individuelle, une fermeture de base ou la sortie de l’application. Un départ direct déclenche l’avertissement natif `beforeunload` si au moins un document indique `avertir`. La fermeture dans le serveur doit rester sûre même sans notification de la page.

@@ -1,0 +1,59 @@
+namespace PsSqlite {
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+public sealed partial class Session {
+    // Seules les bases de l’explorateur sont dans le registre HTTP commun.
+    readonly Dictionary<string,Session> requetes = new Dictionary<string,Session>();
+
+    public Session OuvrirRequete() {
+        var onglet = new Session(Chemin,LectureSeule,false);
+        lock (verrou) {
+            if (!fermeture) {
+                requetes.Add(onglet.Id,onglet);
+                return onglet;
+            }
+        }
+        onglet.Dispose();
+        throw new InvalidOperationException("Base fermée.");
+    }
+
+    public Session TrouverRequete(string id) {
+        lock (verrou) {
+            Session onglet;
+            return id != null && requetes.TryGetValue(id,out onglet) ? onglet : null;
+        }
+    }
+
+    public void FermerRequete(string id) {
+        Session onglet;
+        lock (verrou) {
+            if (!requetes.TryGetValue(id,out onglet)) return;
+            requetes.Remove(id);
+        }
+        onglet.Dispose();
+    }
+
+    partial void InterrompreRequetes() {
+        foreach (var onglet in requetes.Values) onglet.CommencerFermeture();
+    }
+
+    partial void FermerRequetes() {
+        Session[] reste;
+        lock (verrou) {
+            reste = new List<Session>(requetes.Values).ToArray();
+            requetes.Clear();
+        }
+        foreach (var onglet in reste) onglet.Dispose();
+    }
+
+    public Task<string> LancerRequete(string sql, int debut, int fin, bool courante, int plafond) {
+        return Planifier(c => c.ExecuterRequete(sql,debut,fin,courante,plafond));
+    }
+
+    public string EtatRequete() {
+        return Planifier(c => Json.Texte(c.EtatRequete())).GetAwaiter().GetResult();
+    }
+}
+}

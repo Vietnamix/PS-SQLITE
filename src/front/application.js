@@ -3,7 +3,7 @@ const racine = document.getElementById("racine");
 const {h, render} = preact;
 const html = htm.bind(h);
 const format = n => Number(n).toLocaleString("fr-FR");
-let cap, sessions=[], active, schema=[], selection, resultat, erreur, attente=false;
+let cap, sessions=[], active, schema=[], selection, erreur, attente=false;
 let activationSession=0, prochaineLectureSchema=0, derniereLectureSchema=0;
 let ouverture=false;
 let documents=[], documentActif=null, prochainDocument=0, menu=null;
@@ -51,7 +51,6 @@ const btn = (nom,texte,fn,classe="btn-discret",bloque=false) =>
 const titre = (icone,texte) => html`<div class="carte-entete">${ic(icone)}<h3>${texte}</h3></div>`;
 const mode = s => s.lectureSeule ? T.ro : T.rw;
 const compte = n => format(n)+" "+(n===1 ? T.ligne : T.lignes);
-const duree = () => resultat.dureeMs+" "+T.ms;
 const joindre = nom => (dossier?.chemin||cap.dossier).replace(/[\\/]?$/,"\\")+nom;
 
 function ouvrirDocument(module, type, options, session) {
@@ -67,18 +66,56 @@ function ouvrirDocument(module, type, options, session) {
   rendre();
   return doc.id;
 }
+function etatDocument(doc) {
+  return doc?.definition.etat?.(doc.donnees) || {};
+}
+let fermeture=false;
+async function fermerDocuments(liste) {
+  if (fermeture) return false;
+  fermeture=true;
+  rendre();
+  try {
+    const confirmations=[];
+    for (const d of liste) {
+      if (!d.definition.avantFermeture) continue;
+      const decision=await d.definition.avantFermeture(d.donnees);
+      if (!decision) return false;
+      if (typeof decision==="function") confirmations.push(decision);
+    }
+    // Une annulation sur le dernier document préserve aussi les premiers.
+    for (const confirmer of confirmations) await confirmer();
+    for (const d of liste) {
+      if (d.definition.liberer) await d.definition.liberer(d.donnees);
+      retirerDocument(d.id);
+    }
+    return true;
+  } finally { fermeture=false; rendre(); }
+}
 function fermerDocument(id) {
+  const d=documents.find(d=>d.id===id);
+  if (!d || fermeture) return;
+  if (d.definition.avantFermeture || d.definition.liberer) return fermerDocuments([d]);
+  retirerDocument(id);
+  rendre();
+}
+function retirerDocument(id) {
   const index=documents.findIndex(d=>d.id===id);
   if (index<0) return;
   documents.splice(index,1);
-  if (documentActif===id) documentActif=(documents[index] || documents[index-1])?.id ?? null;
-  rendre();
+  if (documentActif===id) {
+    const voisin=documents[index] || documents[index-1];
+    documentActif=voisin?.session && voisin.session!==active ? null : voisin?.id ?? null;
+  }
 }
 function contexteModule(module, cible={session:active}, doc) {
   const {session}=cible;
   const id=session?.id;
   return {capacites:cap,schema:session?.id===active?.id ? schema : [],...cible,
-    h,html,Grille,api,choisirFichier,textes:PSModules.textes(module),
+    h,html,Grille,api,choisirFichier,actualiserDocument:rendre,
+    activerSession:async()=>{ if (active!==session) await choisir(session); },
+    estActive:()=>active===session,
+    disponible:()=>!fermeture && !attente && sessions.includes(session),
+    textes:PSModules.textes(module),
     actualiserSchema: async () => {
       if (id==null || id!==active?.id) return;
       const activation=activationSession;
@@ -133,6 +170,26 @@ document.addEventListener("pointerdown",e=>{
 });
 document.addEventListener("keydown",e=>{
   if (e.key==="Escape" && menu) fermerMenu(true);
+  if (e.defaultPrevented || menu || choixFichier || fermeture || document.querySelector?.("dialog[open]")) return;
+  const doc=documents.find(d=>d.id===documentActif);
+  if (doc?.definition.clavier?.(e,doc.donnees)) { e.preventDefault(); return; }
+  for (const {a,contexte} of actionsModules("barreOutils",{session:active,objet:selection,schema})) {
+    if (a.raccourci?.(e) && !a.desactive?.(contexte)) {
+      e.preventDefault();
+      action(()=>a.executer(contexte))();
+      return;
+    }
+  }
+});
+
+window.addEventListener?.("beforeunload",e=>{
+  if (documents.some(d=>etatDocument(d).avertir)) {
+    e.preventDefault();
+    e.returnValue=true;
+  }
+});
+window.addEventListener?.("pagehide",e=>{
+  if (!e.persisted) for (const d of documents) d.definition.depart?.(d.donnees);
 });
 
 function lireDossier(p,type,parentSiFichier=false) {
@@ -199,19 +256,19 @@ function terminerChoix(chemin=null) {
   resoudre(chemin);
 }
 async function accueil() {
-  if (attente || ouverture) return;
+  if (attente || ouverture || fermeture) return;
   documentActif=null;
-  active=selection=resultat=null;
+  active=selection=null;
   schema=[];
   rendre();
   if (!dossier) await naviguer(cap.dossier);
 }
 async function choisir(s) {
-  if (attente || ouverture) return;
+  if (attente || ouverture || fermeture) return;
   activationSession++;
   documentActif=null;
   const lecture=++prochaineLectureSchema;
-  active=s; schema=[]; selection=resultat=null; attente=true; rendre();
+  active=s; schema=[]; selection=null; attente=true; rendre();
   const nouveauSchema=await api("schema?id="+encodeURIComponent(s.id));
   if (lecture>derniereLectureSchema) {
     derniereLectureSchema=lecture;
@@ -220,7 +277,7 @@ async function choisir(s) {
   attente=false; rendre();
 }
 async function ouvrir(p, creer=false) {
-  if (ouverture || attente || (creer && cap.lectureSeule)) return;
+  if (ouverture || attente || fermeture || (creer && cap.lectureSeule)) return;
   if (!p.trim()) throw Error(creer ? T.nomRequis : T.cheminRequis);
   ouverture=true;
   let s;
@@ -233,24 +290,24 @@ async function ouvrir(p, creer=false) {
   if (creer) nouveau="";
   await choisir(s);
 }
-async function fermer() {
-  if (attente) return;
-  attente=true; rendre();
-  const id=active.id;
-  await api("fermer",{id});
-  attente=false;
-  sessions=sessions.filter(s => s.id!==id);
-  documents=documents.filter(d=>d.session?.id!==id);
-  documentActif=null;
+async function fermer(bases=[active]) {
+  if (attente || fermeture || ouverture) return;
+  attente=true;
+  try {
+    if (!await fermerDocuments(documents.filter(d=>bases.includes(d.session)))) return;
+    for (const s of bases) {
+      await api("fermer",{id:s.id});
+      sessions=sessions.filter(base=>base!==s);
+    }
+  } finally { attente=false; rendre(); }
   await (sessions.length ? choisir(sessions[0]) : accueil());
 }
-async function lire(objet) {
-  if (attente) return;
-  documentActif=null;
-  selection=objet; resultat=null; attente=true; rendre();
-  const sql='SELECT * FROM main."'+objet.nom.replaceAll('"','""')+'"';
-  resultat=await api("executer",{id:active.id,sql,plafond:1000});
-  attente=false; rendre();
+function lire(objet) {
+  if (attente || fermeture) return;
+  selection=objet;
+  rendre();
+  const lecture=actionsModules("menuContextuel",{session:active,objet}).find(({a})=>a.premieresLignes);
+  if (lecture) return lecture.a.executer(lecture.contexte);
 }
 
 function Explorateur() {
@@ -364,15 +421,6 @@ function Accueil() {
 
 function Travail() {
   if(attente) return div("vide",ic("horloge"),T.charger);
-  if(resultat) {
-    const jeu=resultat.jeux[0];
-    return html`<${Grille} jeu=${jeu} />
-      <div class="grille-pied">
-        ${ic("succes")} <span>${compte(jeu.nombre)}</span>
-        <span>${jeu.plafondAtteint?T.plafond:T.fin}</span>
-        <span class="pousse">${duree()}</span>
-      </div>`;
-  }
   if(!schema.length) return div("vide",ic("base"),T.vide);
   return div("defile",h("table",{class:"catalogue"},
     h("thead",null,h("tr",null,[T.objet,T.type,T.colonnes,T.taille].map(t=>h("th",null,t)))),
@@ -383,19 +431,28 @@ function Travail() {
 }
 
 function Onglets() {
-  const onglet=(id,icone,nom,fermable)=>h("div",{key:id ?? "socle",class:"onglet-doc"+(id===documentActif?" actif":"")},
+  const onglet=(id,icone,nom,doc,etat={})=>h("div",{key:id ?? "socle",class:"onglet-doc"+(id===documentActif?" actif":"")},
     h("button",{type:"button",role:"tab",id:"onglet-"+(id ?? "socle"),"aria-selected":id===documentActif,
       "aria-controls":"document-"+(id ?? "socle"),class:"onglet-selection",
-      onClick:()=>{documentActif=id;rendre();}},ic(icone),h("span",{class:"nom"},nom)),
-    fermable && btn("fermer",T.fermerOnglet+" "+nom,()=>fermerDocument(id),"btn-icone btn-petit"));
+      title:nom,onClick:action(async()=>{
+        if (attente || fermeture) return;
+        if (doc?.session && doc.session!==active) await choisir(doc.session);
+        documentActif=id;
+        rendre();
+      })},ic(icone),etat.transaction && h("span",{class:"pastille-transaction",title:etat.transaction,"aria-label":etat.transaction}),
+      h("span",{class:"nom"},nom),etat.modifie && "*"),
+    doc && btn("fermer",T.fermerOnglet+" "+nom,()=>fermerDocument(id),"btn-icone btn-petit"));
   return h("div",{class:"onglets-docs",role:"tablist","aria-label":T.documents},
-    onglet(null,active?"grille":"accueil",active?selection?.nom||T.espace:T.accueil,false),
-    documents.map(d=>onglet(d.id,d.definition.icone || "grille",d.titre,true)));
+    onglet(null,active?"grille":"accueil",active?T.espace:T.accueil,false),
+    documents.map(d=>onglet(d.id,d.definition.icone || "grille",d.titre,d,etatDocument(d))));
 }
 
 function rendre() {
   if (!cap) { racine.textContent=erreur||T.charger; return; }
   const stat=(s,classe="")=>h("span",{class:"etat-segment "+classe,title:s},s);
+  const doc=documents.find(d=>d.id===documentActif);
+  const etat=etatDocument(doc);
+  const base=doc?.session || active;
   const app=div("app",
     h("header",{class:"barre-haut"},
       div("marque",ic("marque"),h("span",{class:"marque-nom"},T.marque,h("span",null,T.produit))),
@@ -406,12 +463,12 @@ function rendre() {
         const d=document.documentElement.dataset; d.theme=d.theme==="sombre"?"clair":"sombre";
       },"btn-icone"))),
     div("barre-outils",btn("ouvrir",T.ouvrir,async()=>{await accueil();document.getElementById("chemin")?.focus();},"btn-discret",attente),
-      active ? [btn("fermer",T.fermer,fermer,"btn-discret",attente),h("span",{class:"separateur-outils"}),
-        btn("executer",T.premier,()=>lire(selection||schema[0]),"btn-principal",attente||!schema.length),
+      active ? [btn("fermer",T.fermer,()=>fermer(),"btn-discret",attente||fermeture),h("span",{class:"separateur-outils"}),
         attente && btn("arreter",T.arreter,()=>api("interrompre",{id:active.id}),"btn-arreter")] :
         btn("nouvelle-base",T.creer,async()=>{await accueil();document.getElementById("nouveau").focus();},"btn-discret",cap.lectureSeule),
       actionsModules("barreOutils",{session:active,objet:selection,schema}).map(({a,contexte})=>
-        btn(a.icone || "grille",a.libelle,()=>a.executer(contexte),"btn-discret",a.desactive?.(contexte)))),
+        btn(a.icone || "grille",a.libelle,()=>a.executer(contexte),"btn-discret",a.desactive?.(contexte))),
+      sessions.length>0 && btn("fermer",T.quitter,()=>fermer([...sessions]),"btn-discret",attente||fermeture)),
     h("main",{class:"zone-principale j0"},Explorateur(),div("doc",
       Onglets(),
       h("div",{id:"document-socle",role:"tabpanel","aria-labelledby":"onglet-socle",class:"document-contenu",hidden:documentActif!==null},
@@ -425,10 +482,11 @@ function rendre() {
         fermerMenu(true);
         return a.executer(contexte);
       },"btn-discret",a.desactive?.(contexte)))),
-    h("footer",{class:"barre-etat"+(erreur?" etat-erreur":active?.lectureSeule?" etat-lecture-seule":"")},
-      stat(attente?T.charger:active?T.connecte:T.pret),active&&stat(active.nom,"nom-base tronque"),active&&stat(mode(active)),
-      stat(active?.chemin||location.host,"chemin tronque"),stat(T.sqlite+" "+cap.sqlite),
-      stat(T.shell+" "+cap.powershell,"secondaire"),resultat&&[stat(duree()),stat(compte(resultat.jeux[0].nombre))]),
+    h("footer",{class:"barre-etat"+(etat.transaction?" etat-transaction":erreur?" etat-erreur":base?.lectureSeule?" etat-lecture-seule":"")},
+      stat(attente?T.charger:base?T.connecte:T.pret),base&&stat(base.nom,"nom-base tronque"),base&&stat(mode(base)),
+      etat.statut && stat(etat.statut,"fort"),stat(base?.chemin||location.host,"chemin tronque"),stat(T.sqlite+" "+cap.sqlite),
+      stat(T.shell+" "+cap.powershell,"secondaire"),etat.duree!=null&&stat(etat.duree+" "+T.ms),
+      etat.lignes!=null&&stat(compte(etat.lignes))),
     erreur && div("alerte ligne",ic("erreur"),erreur,btn("fermer",T.annuler,()=>{erreur="";rendre();},"btn-icone")),
     choixFichier && ChoixFichier(choixFichier));
   render(app,racine);

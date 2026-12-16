@@ -84,11 +84,15 @@ public sealed partial class Session : IDisposable {
             return true;
         }
     }
+    partial void InterrompreRequetes();
+    partial void FermerRequetes();
+
     public void CommencerFermeture() {
         lock (verrou) {
             if (fermeture) return;
             fermeture = true;
             file.CompleteAdding();
+            InterrompreRequetes();
             Interrompre();
         }
     }
@@ -97,6 +101,7 @@ public sealed partial class Session : IDisposable {
         CommencerFermeture();
         lock (verrouDisposition) {
             if (disposee) return;
+            FermerRequetes();
             thread.Join();
             file.Dispose();
             NettoyerTeleversements();

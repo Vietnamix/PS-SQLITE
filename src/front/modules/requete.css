@@ -1,0 +1,22 @@
+.req-fenetre { flex:auto; display:flex; flex-direction:column; min-height:240px; min-width:0; }
+.req-outils { display:flex; align-items:center; flex-wrap:wrap; gap:var(--e-2); padding:var(--e-2); background:var(--fond-panneau); border-bottom:1px solid var(--bord); }
+.req-outils label { margin-left:auto; display:flex; align-items:center; gap:var(--e-2); color:var(--texte-2); font-size:var(--t-12); }
+.req-outils input { width:92px; }
+.req-outils [role=timer] { font-variant-numeric:tabular-nums; color:var(--accent-texte); }
+.req-sql { flex:1 1 36%; width:100%; min-height:78px; border:0; border-bottom:1px solid var(--bord); resize:vertical; padding:var(--e-3); font:14px/21px var(--police-code); color:var(--texte); background:var(--fond-surface); tab-size:4; }
+.req-sql:focus-visible { outline-offset:-2px; }
+.req-aide,.req-legende { color:var(--texte-2); font-size:var(--t-12); padding:var(--e-2) var(--e-3); }
+.req-jeux,.req-messages { flex:1 1 54%; overflow:auto; min-height:75px; }
+.req-jeux:not([hidden]) { display:flex; flex-direction:column; }
+.req-jeu { display:flex; flex:1 0 170px; min-height:0; flex-direction:column; border-bottom:1px solid var(--bord); }
+.req-jeu:only-child { flex-basis:0; }
+.req-legende { background:var(--fond-panneau); display:flex; gap:var(--e-3); }
+.req-legende strong { color:var(--avert); }
+.req-messages { padding:0 var(--e-3) 0 36px; list-style:decimal; }
+.req-messages li { padding:var(--e-2); border-bottom:1px solid var(--bord-faible); overflow-wrap:anywhere; line-height:1.6; }
+.req-messages code { font-family:var(--police-code); }
+.req-echec { padding:var(--e-2); color:var(--erreur); background:var(--erreur-doux); }
+.req-echec button { border:0; background:none; padding:0; color:inherit; text-align:left; text-decoration:underline; overflow-wrap:anywhere; }
+.req-fermeture { max-width:calc(100vw - 24px); padding:0; color:var(--texte); }
+.req-fermeture::backdrop { background:var(--fond-voile); }
+.req-fermeture .modale-entete { overflow-wrap:anywhere; }
