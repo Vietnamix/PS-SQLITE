@@ -62,18 +62,27 @@
     }
 
     const cles = [...declarees(a,b,false), ...declarees(b,a,true)];
-    const noms = [...candidates(a,b,false), ...candidates(b,a,true)];
-    const homonymes = a.colonnes.flatMap(c => {
-      const homonyme = b.colonnes.find(p => plier(p.nom) === plier(c.nom));
-      return homonyme ? [{gauche:c.nom,droite:homonyme.nom}] : [];
-    });
-    const relations = cles.length ? cles : (noms.length ? noms : homonymes).map(p => [p]);
+    const avecCles = schema.some(o => o.cles?.length);
+    const relations = avecCles ? cles : rapprochements();
+
+    function rapprochements() {
+      const noms = [...candidates(a,b,false), ...candidates(b,a,true)];
+      if (noms.length) return noms.map(p => [p]);
+
+      const references = new Set(["reference", "référence"]);
+      return a.colonnes.flatMap(c => {
+        const nom = plier(c.nom);
+        if (a !== b && !references.has(nom)) return [];
+        const homonyme = b.colonnes.find(p => plier(p.nom) === nom);
+        return homonyme ? [[{gauche:c.nom,droite:homonyme.nom}]] : [];
+      });
+    }
     const connues = new Set();
     return relations.flatMap(paires => {
       const cle = JSON.stringify(paires);
       if (connues.has(cle)) return [];
       connues.add(cle);
-      return [{gauche:gauche.id,droite:droite.id,type:"INNER",paires,proposee:true,source:cles.length ? "cle" : "noms"}];
+      return [{gauche:gauche.id,droite:droite.id,type:"INNER",paires,proposee:true,source:avecCles ? "cle" : "noms"}];
     });
   }
 

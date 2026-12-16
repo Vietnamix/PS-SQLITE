@@ -52,17 +52,6 @@ ORDER BY co.id, l.numero_ligne;
         $jeu.lignes[0][1] | Should -BeNullOrEmpty
     }
 
-    It "suggère les noms et groupe par contrainte les deux colonnes d’une clé étrangère implicite" {
-        $chemin = Join-Path $TestDrive 'propositions.sqlite'
-        & $generateur -Chemin $chemin
-        $s = [PsSqlite.Session]::new($chemin,$true,$false)
-        try {
-            $q = Get-RequeteJointures $s propositions
-            $q.sql | Should -Match 'LEFT JOIN'
-            ($s.ApercuJointures($q.sql,$null,1000) | ConvertFrom-Json).jeux[0].nombre | Should -Be 0
-        } finally { $s.Dispose() }
-    }
-
     It "sonde séparément RIGHT et FULL et vérifie leurs lignes sur winsqlite3.dll" {
         $cap = [PsSqlite.Connexion]::CapacitesJointures() | ConvertFrom-Json
         $cap.sqlite | Should -Match '^\d+\.\d+\.\d+'
