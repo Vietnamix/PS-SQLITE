@@ -1,10 +1,11 @@
 ﻿#requires -Version 5.1
 param(
     [string]$Script="$PSScriptRoot\..\.travail\j2\PS-SQLITE.ps1",
-    [ValidatePattern('^j2-[\p{L}\p{Nd}_-]+$')][string]$Nom='j2-concepteur'
+    [ValidatePattern('^j2-[\p{L}\p{Nd}_-]+$')][string]$Nom='j2-concepteur',
+    [string]$Travail="$PSScriptRoot\..\.travail\j2"
 )
 $ErrorActionPreference = 'Stop'
-$travail = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath("$PSScriptRoot\..\.travail\j2")).FullName
+$travail = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)).FullName
 $action = @"
 (async () => {
   const trouver = (zone, nom) => [...zone.querySelectorAll("button")].find(b => b.textContent.trim() === nom);

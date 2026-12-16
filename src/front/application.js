@@ -4,6 +4,7 @@ const {h, render} = preact;
 const html = htm.bind(h);
 const format = n => Number(n).toLocaleString("fr-FR");
 let cap, sessions=[], active, schema=[], selection, resultat, erreur, attente=false;
+let activationSession=0, prochaineLectureSchema=0, derniereLectureSchema=0;
 let ouverture=false;
 let documents=[], documentActif=null, prochainDocument=0, menu=null;
 let dossier, chemin="", nouveau="", ro=false, recents=[];
@@ -73,8 +74,25 @@ function fermerDocument(id) {
 }
 function contexteModule(module, cible={session:active}, doc) {
   const {session}=cible;
+  const id=session?.id;
   return {capacites:cap,schema:session?.id===active?.id ? schema : [],...cible,
     h,html,Grille,api,textes:PSModules.textes(module),
+    actualiserSchema: async () => {
+      if (id==null || id!==active?.id) return;
+      const activation=activationSession;
+      const lecture=++prochaineLectureSchema;
+      let nouveauSchema, erreurLecture;
+      try { nouveauSchema=await api("schema?id="+encodeURIComponent(id)); }
+      catch (ex) { erreurLecture=ex; }
+      if (id!==active?.id || activation!==activationSession) return;
+      if (lecture<derniereLectureSchema) return schema;
+      if (erreurLecture) throw erreurLecture;
+      derniereLectureSchema=lecture;
+      schema=nouveauSchema;
+      if (selection) selection=schema.find(o=>o.nom===selection.nom && o.type===selection.type) ?? null;
+      rendre();
+      return schema;
+    },
     televerser: (fichier,id=session?.id)=>api("televerser?id="+encodeURIComponent(id || ""),fichier,true),
     ouvrirDocument: (type,options={})=>ouvrirDocument(module,type,options,options.associerSession===false ? null : session),
     fermerDocument: (id=doc?.id)=>fermerDocument(id)
@@ -130,9 +148,15 @@ async function accueil() {
 }
 async function choisir(s) {
   if (attente || ouverture) return;
+  activationSession++;
   documentActif=null;
+  const lecture=++prochaineLectureSchema;
   active=s; schema=[]; selection=resultat=null; attente=true; rendre();
-  schema=await api("schema?id="+s.id);
+  const nouveauSchema=await api("schema?id="+encodeURIComponent(s.id));
+  if (lecture>derniereLectureSchema) {
+    derniereLectureSchema=lecture;
+    schema=nouveauSchema;
+  }
   attente=false; rendre();
 }
 async function ouvrir(p, creer=false) {

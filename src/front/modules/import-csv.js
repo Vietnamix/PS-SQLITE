@@ -158,25 +158,31 @@
     demarrer() {
       return this.action(async () => {
         const bilan = await this.api("demarrer", {...this.state.source, options:this.options()});
-        if (this.ferme) return;
-        this.setState({bilan, etape:3});
-        this.sonder(bilan);
+        await this.recevoirBilan(bilan, {etape:3});
       });
     }
 
+    async recevoirBilan(bilan, changements) {
+      if (this.ferme) return;
+      this.setState({bilan, erreur:"", ...changements});
+      if (bilan.etat === "termine") {
+        try { await this.props.contexte.actualiserSchema(); }
+        catch (e) { if (!this.ferme) this.setState({erreur:e.message}); }
+      } else if (enCours(bilan.etat)) this.sonder(bilan);
+    }
+
     sonder(bilan) {
-      if (this.ferme || !enCours(bilan.etat)) return;
       this.sonde = setTimeout(async () => {
+        let suivant;
         try {
-          const suivant = await this.api("progression?travail=" + encodeURIComponent(bilan.travail));
-          if (this.ferme) return;
-          this.setState({bilan:suivant, erreur:""});
-          this.sonder(suivant);
+          suivant = await this.api("progression?travail=" + encodeURIComponent(bilan.travail));
         } catch (e) {
           if (this.ferme) return;
           this.setState({erreur:e.message});
           this.sonder(bilan);
+          return;
         }
+        await this.recevoirBilan(suivant);
       }, 1000);
     }
 

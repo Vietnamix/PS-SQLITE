@@ -197,7 +197,17 @@ try {
             if (Test-Path -LiteralPath $profil) {
                 $cible=(Resolve-Path -LiteralPath $profil).ProviderPath
                 if ((Split-Path $cible) -eq $Travail -and (Split-Path $cible -Leaf) -cmatch '^edge-[a-f0-9]{32}$') {
-                    Remove-Item -LiteralPath $cible -Force -Recurse
+                    $chronoProfil=[Diagnostics.Stopwatch]::StartNew()
+                    while (Test-Path -LiteralPath $cible) {
+                        try { Remove-Item -LiteralPath $cible -Force -Recurse -ErrorAction Stop }
+                        catch {
+                            if (!(Test-Path -LiteralPath $cible)) { break }
+                            if ($chronoProfil.Elapsed.TotalSeconds -ge 5) {
+                                throw "Impossible de supprimer le profil Edge temporaire '$cible' après cinq secondes. $($_.Exception.Message)"
+                            }
+                            Start-Sleep -Milliseconds 100
+                        }
+                    }
                 }
             }
         }

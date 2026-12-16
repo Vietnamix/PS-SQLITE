@@ -321,7 +321,12 @@
         document.addEventListener("keydown",this.clavier);
         capPromise ||= demander("modules/jointures/capacites").catch(e => { capPromise = null; throw e; });
         capPromise.then(capacites => this.setState({capacites})).catch(e => this.signaler(e));
-        if (!this.state.schema.length) this.actualiserSchema().catch(e => this.signaler(e));
+        if (!this.state.schema.length) this.chargerSchemaLocal().catch(e => this.signaler(e));
+      }
+
+      componentDidUpdate(anciennesProps) {
+        const {schema} = this.props.contexte;
+        if (schema.length && schema !== anciennesProps.contexte.schema) this.setState({schema});
       }
 
       componentWillUnmount() { document.removeEventListener("keydown",this.clavier); }
@@ -332,9 +337,9 @@
         if (!e.repeat) this.executer();
       };
 
-      async actualiserSchema() {
+      async chargerSchemaLocal() {
         const schema = await demander("schema?id=" + encodeURIComponent(this.props.contexte.session.id));
-        this.setState({schema});
+        if (!this.props.contexte.schema.length) this.setState({schema});
       }
 
       signaler = e => {
@@ -503,7 +508,7 @@
           const id = this.props.contexte.session.id;
           const rep = await demander("modules/jointures/vue",{id,sql,valeurs,nom,confirmation:true},sql);
           this.setState({nomVue:null,info:t.vueCreee + " · " + rep.nom});
-          await this.actualiserSchema();
+          if (!await this.props.contexte.actualiserSchema()) await this.chargerSchemaLocal();
         },true);
       };
 
@@ -563,8 +568,9 @@
           a.y + hauteurEntete + (objet(schema,a.nom)?.colonnes.length || 0) * hauteurColonne + 24));
         const chemin = (l,p) => {
           const g = table(l.gauche), d = table(l.droite);
-          const de = objet(schema,g.nom).colonnes.findIndex(c => c.nom === p.gauche);
-          const vers = objet(schema,d.nom).colonnes.findIndex(c => c.nom === p.droite);
+          const de = objet(schema,g.nom)?.colonnes.findIndex(c => c.nom === p.gauche) ?? -1;
+          const vers = objet(schema,d.nom)?.colonnes.findIndex(c => c.nom === p.droite) ?? -1;
+          if (de < 0 || vers < 0) return null;
           const sg = g.y + hauteurEntete + (de + .5) * hauteurColonne;
           const sd = d.y + hauteurEntete + (vers + .5) * hauteurColonne;
           const droite = g.x <= d.x;
@@ -579,11 +585,11 @@
             h("div",{class:"ct-entete"},
               h("button",{type:"button",class:"j2-poignee",title:t.deplacer + " · " + a.nom,
                 onPointerDown:e => this.deplacer(e,a)},a.nom),
-              Number.isInteger(o.nombre) ? h("span",{class:"lignes"},formatNombre.format(o.nombre)) : null,
+              Number.isInteger(o?.nombre) ? h("span",{class:"lignes"},formatNombre.format(o.nombre)) : null,
               bouton("×",() => this.enleverTable(a.id),{"aria-label":t.supprimer + " " + a.alias,title:t.supprimer})),
             h("div",{class:"j2-alias"},
               saisie(t.aliasTable + " · " + a.nom,a.alias,v => this.mettreTable(a.id,{alias:v}),{title:t.aliasTable})),
-            o.colonnes.map(c => h("div",{key:c.nom,class:"ct-col" + (c.primaire ? " pk" : "")},
+            o?.colonnes.map(c => h("div",{key:c.nom,class:"ct-col" + (c.primaire ? " pk" : "")},
               coche(t.selectionColonne + " " + colonneLibelle(a,c.nom),
                 m.criteres.some(r => memeColonne(r,a.id,c.nom) && r.sortie),v => this.critere(a.id,c.nom,v)),
               h("span",{draggable:true,class:"j2-colonne",title:colonneLibelle(a,c.nom),
@@ -646,7 +652,7 @@
         const optionsTables = m.tables.map(a => [String(a.id),a.alias]);
         const champs = id => {
           const a = m.tables.find(a => a.id === id);
-          return [["",t.choisirColonne],...((a && objet(schema,a.nom).colonnes) || []).map(c => [c.nom,c.nom])];
+          return [["",t.choisirColonne],...(objet(schema,a?.nom)?.colonnes || []).map(c => [c.nom,c.nom])];
         };
         const changerTable = (cote,id) => {
           if (l[cote] === Number(id)) return;
@@ -680,7 +686,7 @@
 
       rendreCriteres() {
         const {modele:m,schema} = this.state;
-        const champs = m.tables.flatMap(a => objet(schema,a.nom).colonnes.map(c => ({a,c})));
+        const champs = m.tables.flatMap(a => (objet(schema,a.nom)?.colonnes || []).map(c => ({a,c})));
         const options = [["",t.choisirColonne],...champs.map(({a,c},i) => [String(i),colonneLibelle(a,c.nom)])];
         const rangs = [t.colonne,t.alias,t.sortie,t.tri,t.ordre,t.filtre,t.valeur,t.combinaison,t.groupe,t.agregat,""];
         return h("section",{class:"j2-panneau"},
