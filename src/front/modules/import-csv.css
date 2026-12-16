@@ -1,0 +1,31 @@
+.import-csv { display:flex; flex:1; flex-direction:column; min-height:0; }
+.import-csv .doc-entete { justify-content:flex-start; gap:var(--e-3); }
+.import-csv .doc-entete .tronque { color:var(--texte-2); }
+.import-csv .etapes { margin:0; list-style:none; }
+.import-csv .assistant { grid-template-columns:clamp(112px, 23%, 190px) minmax(0, 1fr); }
+.import-csv .assistant-page { background:var(--fond-surface); }
+.import-csv-page { margin:0; padding:0; border:0; min-width:0; display:grid; gap:var(--e-3); }
+.import-csv-champs { display:flex; align-items:center; flex-wrap:wrap; gap:var(--e-3); }
+.import-csv-champs > .champ { min-width:150px; flex:1 1 150px; }
+.import-csv-depot { padding:var(--e-4); border:1px dashed var(--bord-fort); border-radius:var(--r-2); background:var(--fond-panneau); }
+.import-csv-depot .mono { margin-top:var(--e-2); overflow-wrap:anywhere; }
+.import-csv-apercu { display:flex; height:min(34vh, 360px); min-height:140px; min-width:0; }
+.import-csv-apercu .grille-conteneur { flex:1; }
+.import-csv-defile { overflow:auto; max-height:320px; border:1px solid var(--bord); border-radius:var(--r-2); }
+.import-csv-colonnes { width:100%; border-collapse:collapse; text-align:left; }
+.import-csv-colonnes th, .import-csv-colonnes td { padding:var(--e-2); border-bottom:1px solid var(--bord-faible); }
+.import-csv-colonnes thead th { position:sticky; top:0; background:var(--fond-entete); z-index:1; }
+.import-csv-colonnes .saisie { width:100%; }
+.import-csv-script { margin:0; padding:var(--e-3); background:var(--fond-panneau); overflow:auto; max-height:220px; border:1px solid var(--bord); border-radius:var(--r-2); }
+.import-csv-pied { display:flex; flex-wrap:wrap; gap:var(--e-2); align-items:center; padding:var(--e-3) var(--e-4); border-top:1px solid var(--bord); background:var(--fond-entete); }
+.import-csv progress { width:100%; accent-color:var(--accent); }
+.import-csv-bilan { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:var(--e-2); margin:0; }
+.import-csv-bilan > div { padding:var(--e-2); border:1px solid var(--bord); border-radius:var(--r-2); background:var(--fond-panneau); }
+.import-csv-bilan dt { color:var(--texte-2); }
+.import-csv-bilan dd { margin:0; font-size:var(--t-16); font-variant-numeric:tabular-nums; }
+.import-csv-annuler { justify-self:start; }
+.import-csv .bandeau ul { margin:0; padding-left:var(--e-4); max-height:125px; overflow:auto; }
+@media (max-width:780px) {
+  .import-csv .assistant { grid-template-columns:minmax(0, 1fr); grid-template-rows:auto minmax(0, 1fr); }
+  .import-csv .etapes { display:flex; flex-wrap:wrap; gap:var(--e-1); }
+}
