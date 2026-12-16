@@ -1,0 +1,131 @@
+.j2-concepteur {
+  display:flex;
+  flex:1;
+  flex-direction:column;
+  min-width:0;
+  background:var(--fond-surface);
+}
+.j2-outils, .j2-panneau {
+  border-bottom:1px solid var(--bord);
+}
+.j2-outils, .j2-edition-lien, .j2-messages {
+  padding:var(--e-2);
+}
+.j2-outils, .j2-edition-lien {
+  display:grid;
+  gap:var(--e-1);
+  background:var(--fond-panneau);
+}
+.j2-ligne, .j2-libelle, .j2-vue {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:var(--e-2);
+}
+.j2-ligne .saisie[type="number"] { width:88px; }
+.j2-bande {
+  flex-wrap:wrap;
+  height:auto;
+  min-height:var(--h-onglet-res);
+  padding-block:var(--e-1);
+}
+.j2-vide {
+  margin:0;
+  padding:var(--e-2) var(--e-3);
+  color:var(--texte-3);
+}
+.j2-plateau {
+  height:224px;
+  overflow:auto;
+}
+.j2-surface {
+  min-height:100%;
+  min-width:100%;
+  position:relative;
+}
+.j2-diagramme .relations .j2-proposition { stroke-dasharray:6 4; }
+.j2-table .ct-entete { height:28px; }
+.j2-table .ct-entete .btn { padding-inline:var(--e-1); min-width:0; }
+.j2-poignee {
+  min-width:0;
+  overflow:hidden;
+  padding:0;
+  border:0;
+  color:inherit;
+  background:none;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font:inherit;
+  cursor:grab;
+  touch-action:none;
+}
+.j2-poignee:active { cursor:grabbing; }
+.j2-alias {
+  padding:0 var(--e-2);
+  height:24px;
+}
+.j2-alias .saisie { width:100%; height:24px; }
+.j2-table .ct-col { gap:var(--e-1); }
+.j2-colonne {
+  flex:1;
+  min-width:0;
+  height:100%;
+  line-height:20px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  cursor:grab;
+}
+.j2-colonne:hover { text-decoration:underline; }
+.j2-table .ct-col .type { max-width:76px; overflow:hidden; text-overflow:ellipsis; }
+.j2-liens {
+  display:flex;
+  gap:var(--e-1);
+  padding:var(--e-1) var(--e-2);
+  overflow:auto;
+}
+.j2-liens .j2-proposition { border:1px dashed var(--bord-fort); }
+.j2-type-jointure { max-width:min(100%,180px); }
+.j2-criteres { overflow:auto; max-height:172px; }
+.j2-criteres .tableau { width:100%; }
+.j2-criteres th, .j2-criteres td { white-space:nowrap; }
+.j2-criteres .saisie { width:116px; }
+.j2-criteres .saisie[type="number"] { width:52px; }
+.j2-criteres tr:hover .saisie, .j2-criteres tr:hover .liste { border-color:var(--bord); }
+.j2-criteres td .j2-ligne { flex-wrap:nowrap; }
+.j2-editeur {
+  display:block;
+  width:100%;
+  min-height:96px;
+  height:128px;
+  padding:var(--e-2) var(--e-3);
+  resize:vertical;
+  border:0;
+  background:var(--fond-code, var(--fond-surface));
+  color:var(--texte-1);
+  tab-size:4;
+  font-size:var(--t-13);
+}
+.j2-editeur:focus-visible { outline-offset:-2px; }
+.j2-sql > .j2-ligne { padding:var(--e-1) var(--e-2); }
+.j2-parametres { width:min(390px,52vw); }
+.j2-resultats {
+  display:flex;
+  flex:1 0 220px;
+  flex-direction:column;
+  min-width:0;
+}
+.j2-grille {
+  display:flex;
+  flex:1;
+  min-height:132px;
+}
+.j2-erreur {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:0 var(--e-2);
+  color:var(--erreur-texte);
+  background:var(--erreur-doux);
+}
+.j2-info { color:var(--texte-2); }
