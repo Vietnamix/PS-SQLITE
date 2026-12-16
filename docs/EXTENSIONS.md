@@ -1,0 +1,92 @@
+# Développer un module PS-SQLITE
+
+L’identifiant du module est en minuscules ASCII, débute par une lettre et ne contient ensuite que des lettres, des chiffres ou des traits d’union. Les fichiers PowerShell de routes et de commande et les fichiers JavaScript d’un même module portent cet identifiant. Le module `a-propos` illustre les quatre points d’entrée et leur test.
+
+| Point d’entrée | Fichier du module témoin |
+| --- | --- |
+| Moteur SQLite | `src/interop/modules/APropos.cs` |
+| Routes | `src/serveur/modules/a-propos.ps1` |
+| Ligne de commande | `src/serveur/cli/a-propos.ps1` |
+| Interface et textes | `src/front/modules/a-propos.js`, `src/front/modules/a-propos.css`, `src/front/textes/a-propos.js` |
+| Tests | `tests/modules/APropos.Tests.ps1` |
+
+## Assembler et essayer
+
+L’assembleur lit les fichiers communs et les modules depuis les sources. Sans argument, il régénère `dist/PS-SQLITE.ps1` avec un BOM UTF-8. Utilisez une sortie de travail distincte pendant le développement en parallèle.
+
+```powershell
+.\build\Assembler.ps1 -Sortie .\.travail\j1\PS-SQLITE.ps1
+.\tests\Lancer-Tests.ps1 -DeuxHotes -Port 8783 -Travail .\.travail\j1 -Script .\.travail\j1\PS-SQLITE.ps1
+```
+
+Le chargement en développement produit un bloc exécutable à partir des sources, sans fichier de distribution intermédiaire.
+
+```powershell
+$dev = & .\build\Assembler.ps1 -Developpement
+& $dev -APropos -FormatAPropos Json
+& $dev -Base .\essais\ventes-essai.sqlite -Port 8783 -DossierTemporaire .\.travail\j1
+```
+
+Après une modification C#, ouvrez un hôte PowerShell neuf. Le C# est compilé une fois par processus au premier chargement. Les suites Pester sont découvertes récursivement sous `tests/`, y compris `tests/modules/*.Tests.ps1`. Une suite peut charger `tests/Contexte.ps1` pour appeler le gestionnaire HTTP en mémoire et travailler sur le fichier assemblé choisi par `-Script`. `-ExigerHTTP` impose le passage des vérifications d’écoute.
+
+## Moteur C#
+
+Les fichiers `src/interop/*.cs` et `src/interop/modules/*.cs` forment une seule compilation. Placez les directives `using` à l’intérieur de `namespace PsSqlite` et utilisez la syntaxe C# 5 pour le compilateur de Windows PowerShell 5.1. Une classe autonome peut exposer des opérations publiques. Une extension de `Session` ou de `Connexion` peut accéder aux primitives internes au moyen de `public sealed partial class`.
+
+- Une opération publique ajoutée à `Session` peut appeler `Planifier(c => ...)`, qui retourne un `Task<string>`. Pour une réponse synchrone, attendez ce résultat côté appelant avec `.GetAwaiter().GetResult()`. Exécutez toute la transaction et l’utilisation des instructions préparées dans une seule opération. Gardez les flux et les pointeurs natifs sur le thread propriétaire pendant leur utilisation par SQLite.
+- `c.Preparer(sql)` accepte une instruction et un éventuel point-virgule suivi de blancs. Placez le résultat dans un bloc C# `using`. `Lier(indice, valeur)` utilise l’indice SQLite à partir de 1 et les mêmes types que le socle, dont `byte[]` et `null`.
+- `Avancer()` retourne `true` sur une ligne et `false` quand SQLite signale la fin. `LireColonne(indice)` lit la ligne courante, avec un indice à partir de 0. Une contrainte ou une interruption lève `ErreurSql`.
+- `Reinitialiser()` appelle `sqlite3_reset` et `sqlite3_clear_bindings`. Il remet le curseur au début et efface les paramètres, y compris si SQLite renvoie à nouveau l’erreur du dernier `Avancer()`. Si votre politique de traitement prévoit de poursuivre après cette erreur, gérez-la aussi au moment de la réinitialisation.
+- `VerifierAnnulation()` lève une erreur SQLite de code 9. Appelez-la aussi entre deux lectures CSV ou traitements longs. Dans le traitement d’erreur d’une opération, `AnnulerTransaction()` effectue le retour arrière même après une interruption et préserve le signal d’annulation. Si SQLite a déjà annulé la transaction, cet appel se termine immédiatement.
+- Une classe partielle de `Connexion` peut utiliser `Parcourir` et `Colonne` pour traiter une ligne à la fois, par exemple pour un export. `Parcourir` prend un plafond, un rappel de début pour chaque instruction préparée et un rappel pour chaque ligne. Le rappel de début reçoit le pointeur d’instruction et le nombre de colonnes. La connexion finalise chaque instruction après le parcours de ses lignes ou en cas d’erreur.
+
+## Routes HTTP
+
+Déclarez chaque traitement dans `src/serveur/modules/<module>.ps1`. Le serveur lit ces déclarations à la construction de son état. Les clés méthode et chemin doivent être uniques. Les chemins commencent par `/api/modules/<module>` et utilisent des segments minuscules, avec chiffres et traits d’union admis.
+
+```powershell
+Register-PsSqliteRoute GET '/api/modules/a-propos' {
+    Send-PsSqlite 200 ([PsSqlite.APropos]::Info())
+}
+```
+
+Le traitement s’exécute dans le runspace de la requête, après les contrôles d’accès et la lecture éventuelle du JSON. Il dispose de `$r` (requête), `$rep` (réponse), `$corps` (objet JSON pour POST), `$Etat.Sessions`, `$Etat.LectureSeule` et `$Etat.Arret.IsCancellationRequested`. Pour retrouver une session, appelez `$Etat.Sessions.TryGetValue([string]$id,[ref]$s)` après avoir initialisé `$s=$null`. Utilisez `Send-PsSqlite` pour une réponse en texte UTF-8 et `Write-PsSqliteErreur` pour une erreur JSON. Pour un téléchargement en flux, renseignez les en-têtes et écrivez dans `$rep.OutputStream`. Le routeur clôt la réponse. Déclarez les fonctions auxiliaires du traitement dans son bloc ou dans le module C#. Le bloc n’emporte pas les variables locales du fichier d’enregistrement dans le runspace.
+
+Le POST commun `/api/televerser?id=<session>` accepte un corps `application/octet-stream`. Passez l’identifiant retourné à une opération de module, puis ouvrez le flux avec `Session.OuvrirTeleversement(id)`. Fermez le flux dès la fin du traitement, par exemple avec `using` dans une opération planifiée. Le dossier et ses fichiers sont propres à la session. Le serveur les efface à sa fermeture. La [documentation de l’API](API.md) décrit les limites et les statuts.
+
+## Interface
+
+`src/front/textes/<module>.js` appelle `PSModules.definirTextes(id, libelles)`. L’assembleur charge ces textes et l’éventuel `src/front/modules/<module>.css` avant `src/front/modules/<module>.js`. Celui-ci appelle `PSModules.enregistrer(id, definition)`. Chaque définition accepte les clés suivantes.
+
+| Clé | Contrat |
+| --- | --- |
+| `barreOutils` | Tableau d’actions, affiché dans la barre commune |
+| `menuContextuel` | Tableau d’actions sur les nœuds de l’explorateur, accessible au clic droit ou avec Maj+F10 |
+| `onglets` | Objet indexé par type local d’onglet. Chaque entrée fournit `titre`, éventuellement `icone`, puis `rendre({contexte, donnees})`, un composant Preact |
+
+Une action fournit `libelle`, éventuellement `icone`, et `executer(contexte)`, qui peut être asynchrone. Les prédicats facultatifs `visible(contexte)` et `desactive(contexte)` contrôlent sa présence et sa disponibilité. Le contexte expose `session`, `objet` et `colonne` selon la cible, le `schema` chargé pour la session active, `capacites`, `textes`, `h`, `html` et `Grille`. Les nœuds de table et de vue peuvent être glissés. Leur `dataTransfer` contient du JSON sous le type `application/x-ps-sqlite-objet`, avec `id` de la session, `nom` et `type`.
+
+- `contexte.api("modules/<module>/…")` fait un GET. Un second argument objet envoie un POST JSON. `contexte.televerser(fichier)` envoie un `File` ou `Blob` pour la session du contexte. Un second argument peut donner explicitement l’identifiant de session.
+- `contexte.ouvrirDocument(type, {id, titre, donnees, associerSession})` rend l’onglet actif et retourne son identifiant numérique. Fournissez des valeurs `id` différentes pour ouvrir plusieurs documents du même type dans la même session. Par défaut, le type sert d’identifiant local. L’option `associerSession:false` crée un document global.
+- Les documents restent montés lorsqu’on change d’onglet. `contexte.fermerDocument(id)` ferme l’onglet indiqué. Depuis un composant d’onglet, un appel sans argument ferme cet onglet. La fermeture d’une base retire ses documents associés.
+
+## Ligne de commande
+
+Dans `src/serveur/cli/<module>.ps1`, commencez par un bloc `param`. Le premier paramètre sélectionne le mode. Il doit être unique, de type `[switch]` ou `[string]`, sans valeur par défaut. Les paramètres suivants sont les options de ce mode. Le bloc de paramètres du fichier unique contient l’union des noms déclarés. Après sélection du mode, le bloc du module applique ses types, défauts et validations aux options explicites. Une seule commande de module est acceptée à la fois.
+
+Deux modes peuvent déclarer une option de même nom, par exemple `-Separateur`, avec des défauts distincts. Les deux déclarations doivent s’accorder sur la nature commutateur ou valeur. Choisissez des options nommées simples. Les attributs gérant des alias ou des jeux de paramètres dans l’appel externe ne font pas partie de ce contrat. Les paramètres communs comme `$Base` et `$LectureSeule` sont visibles en lecture dans le corps du module. Pour signaler un échec depuis un script invoqué avec `-File`, levez une erreur avec `throw`.
+
+```powershell
+param([string]$Requete,[string]$Separateur=';')
+# $Requete contient le chemin fourni avec -Requete. $Base vient du socle.
+```
+
+## Capturer un module
+
+```powershell
+.\outils\Capturer.ps1 -Nom a-propos -Port 8783 -PortEdge 8784 -Travail .\.travail\j1 `
+    -Action 'Array.from(document.querySelectorAll(".barre-outils button")).find(b=>b.textContent==="À propos").click()' `
+    -Attendre 'document.querySelector(".corps-a-propos")'
+```
+
+`-Page` sélectionne un chemin sur le serveur local après authentification. `-Action` et `-FichierAction` acceptent du JavaScript exécuté dans la page. `-Attendre` reçoit une condition JavaScript facultative. `-Nom` choisit le nom du PNG et `-Sortie` son dossier, par défaut `captures` sous `-Travail`. `-Script` permet d’utiliser un assemblage privé. Les ports de test et de contrôle doivent être distincts et compris entre 8780 et 8789.

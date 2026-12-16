@@ -2,18 +2,26 @@
 function Start-PsSqliteEssai {
     param([ValidateRange(8780,8789)][int]$Port=8788,
           [string]$Base="$PSScriptRoot\..\essais\ventes-essai.sqlite",
-          [string]$Script="$PSScriptRoot\..\dist\PS-SQLITE.ps1")
+          [string]$Script="$PSScriptRoot\..\dist\PS-SQLITE.ps1",
+          [string]$DossierTemporaire,[switch]$MesurerDemarrage)
     $chrono=[Diagnostics.Stopwatch]::StartNew()
     $ps=[PowerShell]::Create()
+    $fin=$null
+    $mesures=[Collections.Generic.List[string]]::new()
     try {
         $null=$ps.AddCommand('Set-Location').AddParameter('LiteralPath',"$PSScriptRoot\..\essais").AddStatement()
         $null=$ps.AddCommand($Script).AddParameter('NoBrowser').AddParameter('Port',$Port)
         if ($Base) { $null=$ps.AddParameter('Base',$Base).AddParameter('LectureSeule') }
+        if ($DossierTemporaire) { $null=$ps.AddParameter('DossierTemporaire',$DossierTemporaire) }
+        if ($MesurerDemarrage) { $null=$ps.AddParameter('MesurerDemarrage') }
         $fin=$ps.BeginInvoke()
         while (!$fin.IsCompleted -and $chrono.Elapsed.TotalSeconds -lt 30) {
             foreach ($m in $ps.Streams.Information.ReadAll()) {
                 if ($m.ToString() -match 'http://localhost:\d+/\?jeton=[0-9A-F]{64}') {
-                    return @{PS=$ps; Fin=$fin; Lien=$Matches[0]; Chrono=$chrono; Port=$Port}
+                    return @{PS=$ps; Fin=$fin; Lien=$Matches[0]; Chrono=$chrono; Port=$Port
+                        PretMs=$chrono.ElapsedMilliseconds; Mesures=$mesures}
+                } else {
+                    $mesures.Add($m.ToString())
                 }
             }
             Start-Sleep -Milliseconds 15
@@ -21,7 +29,10 @@ function Start-PsSqliteEssai {
         if ($fin.IsCompleted) { $null=$ps.EndInvoke($fin) }
         throw "Le serveur ne fournit aucune URL. $($ps.Streams.Error)"
     } catch {
-        $ps.Stop()
+        if ($fin -and !$fin.IsCompleted) {
+            $ps.Stop()
+            try { $null=$ps.EndInvoke($fin) } catch { }
+        }
         $ps.Dispose()
         throw
     }
@@ -30,7 +41,14 @@ function Start-PsSqliteEssai {
 function Stop-PsSqliteEssai($Serveur) {
     if (!$Serveur) { return }
     # PowerShell.Stop déclenche le bloc finally comme un arrêt du pipeline au clavier.
-    try { $Serveur.PS.Stop() } finally { $Serveur.PS.Dispose() }
+    try {
+        $Serveur.PS.Stop()
+        try { $null=$Serveur.PS.EndInvoke($Serveur.Fin) }
+        catch {
+            if ($_.Exception.GetBaseException() -isnot [System.Management.Automation.PipelineStoppedException]) { throw }
+        }
+        if ($Serveur.PS.Streams.Error.Count) { throw $Serveur.PS.Streams.Error[0] }
+    } finally { $Serveur.PS.Dispose() }
     $sonde=[Net.HttpListener]::new()
     try {
         $sonde.Prefixes.Add("http://localhost:$($Serveur.Port)/")

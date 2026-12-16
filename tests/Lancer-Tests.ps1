@@ -1,17 +1,22 @@
 ﻿#requires -Version 5.1
-param([switch]$DeuxHotes,[switch]$ExigerHTTP,[ValidateRange(8780,8789)][int]$Port=8788)
+param([switch]$DeuxHotes,[switch]$ExigerHTTP,[ValidateRange(8780,8789)][int]$Port=8788,
+      [string]$Script,[string]$Travail)
 $ErrorActionPreference='Stop'
 $racine=Split-Path $PSScriptRoot
 $avantTemp=$env:TEMP
 $avantTmp=$env:TMP
 $avantPort=$env:PSSQLITE_PORT_TEST
+$avantScript=$env:PSSQLITE_SCRIPT_TEST
 try {
-    $env:TEMP=$env:TMP=[IO.Directory]::CreateDirectory((Join-Path $racine '.travail')).FullName
+    if (!$Travail) { $Travail=Join-Path $racine '.travail' }
+    $Travail=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)
+    $env:TEMP=$env:TMP=[IO.Directory]::CreateDirectory($Travail).FullName
     $env:PSSQLITE_PORT_TEST=$Port
+    if ($Script) { $env:PSSQLITE_SCRIPT_TEST=(Resolve-Path -LiteralPath $Script).ProviderPath }
     if ($DeuxHotes) {
         $p7=Get-Command pwsh.exe -ErrorAction SilentlyContinue
         $exe7=if ($p7) { $p7.Source } else { Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe' }
-        $arguments=@('-NoProfile','-NonInteractive','-File',$PSCommandPath,'-Port',$Port)
+        $arguments=@('-NoProfile','-NonInteractive','-File',$PSCommandPath,'-Port',$Port,'-Travail',$Travail)
         if ($ExigerHTTP) { $arguments+='-ExigerHTTP' }
         $echecs=@()
         foreach ($exe in 'powershell.exe',$exe7) {
@@ -24,6 +29,7 @@ try {
     Import-Module Pester -MinimumVersion 5.0
     Write-Host "PowerShell $($PSVersionTable.PSVersion) | Pester $((Get-Module Pester).Version)"
     $configuration=New-PesterConfiguration
+    # La découverte récursive inclut tests\modules\*.Tests.ps1.
     $configuration.Run.Path=$PSScriptRoot
     $configuration.Run.PassThru=$true
     $configuration.Output.Verbosity='Detailed'
@@ -37,4 +43,5 @@ try {
     $env:TEMP=$avantTemp
     $env:TMP=$avantTmp
     $env:PSSQLITE_PORT_TEST=$avantPort
+    $env:PSSQLITE_SCRIPT_TEST=$avantScript
 }

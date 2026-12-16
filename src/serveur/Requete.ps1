@@ -7,6 +7,9 @@ $chrono = [Diagnostics.Stopwatch]::StartNew()
 function Send-PsSqlite {
     param([int]$Statut,[string]$Texte,[string]$Type = 'application/json')
     $octets = [Text.Encoding]::UTF8.GetBytes($Texte)
+    if ($r.Url.AbsolutePath -eq '/api/schema') {
+        $rep.Headers['Server-Timing'] = "pssqlite;dur=$($chrono.ElapsedMilliseconds)"
+    }
     $rep.StatusCode = $Statut
     $rep.ContentType = "$Type; charset=utf-8"
     $rep.ContentLength64 = $octets.Length
@@ -44,6 +47,7 @@ function Get-PsSqliteDossier([string]$Chemin) {
 }
 
 try {
+    if ($Etat.Arret.IsCancellationRequested) { Write-PsSqliteErreur 503 "Serveur en cours d’arrêt."; return }
     $rep.Headers['Cache-Control'] = 'no-store'
     # Conserver Origin pour les POST de la page, sans transmettre son adresse à un tiers.
     $rep.Headers['Referrer-Policy'] = 'same-origin'
@@ -60,7 +64,8 @@ try {
 
     $route = $r.Url.AbsolutePath
     $methode = $r.HttpMethod
-    if ($r.ContentLength64 -gt 1048576 -or ($r.HasEntityBody -and $r.ContentLength64 -lt 0)) {
+    $upload = $methode -eq 'POST' -and $route -eq '/api/televerser'
+    if (!$upload -and ($r.ContentLength64 -gt 1048576 -or ($r.HasEntityBody -and $r.ContentLength64 -lt 0))) {
         Write-PsSqliteErreur 413 'Corps trop grand ou longueur inconnue.'
         return
     }
@@ -89,6 +94,21 @@ try {
         Send-PsSqlite 200 $fichier.Texte $fichier.Type
         return
     }
+    $sessions = $Etat.Sessions
+    if ($upload) {
+        if ($r.ContentType -notmatch '^application/octet-stream(?:\s*;|$)') {
+            Write-PsSqliteErreur 415 'Le format application/octet-stream est requis.'
+            return
+        }
+        $s = $null
+        if (!$sessions.TryGetValue([string]$r.QueryString['id'],[ref]$s)) {
+            Write-PsSqliteErreur 404 'Session introuvable.'
+            return
+        }
+        $fichier = $s.Televerser($r.InputStream,$r.ContentLength64,$Etat.TailleMaxTeleversement,$Etat.RacineTeleversements)
+        Send-PsSqlite 200 ([PsSqlite.Json]::Texte($fichier))
+        return
+    }
     if ($methode -eq 'POST') {
         if ($r.ContentType -notmatch '^application/json(?:\s*;|$)') {
             Write-PsSqliteErreur 415 'Le format JSON est requis.'
@@ -103,8 +123,12 @@ try {
         if ($corps -isnot [PSCustomObject]) { throw 'Objet JSON attendu.' }
     }
 
-    $sessions = $Etat.Sessions
-    switch ("$methode $route") {
+    $cle = "$methode $route"
+    if ($Etat.Routes.ContainsKey($cle)) {
+        $null = & ([scriptblock]::Create($Etat.Routes[$cle]))
+        return
+    }
+    switch ($cle) {
         'GET /api/capacites' { Send-PsSqlite 200 $Etat.Capacites }
         'GET /api/sessions' {
             $liste = [Collections.ArrayList]::new()
@@ -118,7 +142,12 @@ try {
             $ro = $Etat.LectureSeule -or [bool]$corps.lectureSeule
             if ($creer -and $ro) { Write-PsSqliteErreur 403 'Création interdite en lecture seule.'; return }
             $s = [PsSqlite.Session]::new((Get-PsSqliteChemin $corps.chemin),$ro,$creer)
-            $sessions[$s.Id] = $s
+            [Threading.Monitor]::Enter($Etat)
+            try {
+                $arrete = $Etat.Arret.IsCancellationRequested
+                if (!$arrete) { $sessions[$s.Id] = $s }
+            } finally { [Threading.Monitor]::Exit($Etat) }
+            if ($arrete) { $s.Dispose(); Write-PsSqliteErreur 503 "Serveur en cours d’arrêt."; return }
             Send-PsSqlite 200 ([PsSqlite.Json]::Texte($s.Info()))
         }
         { $_ -in 'GET /api/schema','POST /api/fermer','POST /api/executer','POST /api/interrompre' } {
@@ -160,6 +189,8 @@ try {
     try {
         if ($e -is [PsSqlite.ErreurSql]) {
             Write-PsSqliteErreur 400 $e.Message $e.Position $e.Code
+        } elseif ($e -is [PsSqlite.CorpsTropGrand]) {
+            Write-PsSqliteErreur 413 $e.Message
         } else { Write-PsSqliteErreur 400 $e.Message }
     } catch { }
 } finally {

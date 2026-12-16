@@ -5,6 +5,7 @@ const html = htm.bind(h);
 const format = n => Number(n).toLocaleString("fr-FR");
 let cap, sessions=[], active, schema=[], selection, resultat, erreur, attente=false;
 let ouverture=false;
+let documents=[], documentActif=null, prochainDocument=0, menu=null;
 let dossier, chemin="", nouveau="", ro=false, recents=[];
 try {
   const liste = JSON.parse(localStorage.getItem("psql.recents"));
@@ -15,12 +16,14 @@ function memoriser(liste) {
   try { localStorage.setItem("psql.recents",JSON.stringify(recents)); } catch {}
 }
 
-async function api(route, objet) {
+async function api(route, objet, binaire=false) {
   let rep, contenu;
   try {
-    rep = await fetch("/api/"+route, objet && {
-      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(objet)
-    });
+    rep = await fetch("/api/"+route, objet !== undefined ? {
+      method:"POST",
+      headers:{"Content-Type":binaire ? "application/octet-stream" : "application/json"},
+      body:binaire ? objet : JSON.stringify(objet)
+    } : undefined);
     contenu = await rep.json();
   } catch { throw Error(T.inaccessible); }
   if (!rep.ok) {
@@ -48,6 +51,70 @@ const compte = n => format(n)+" "+(n===1 ? T.ligne : T.lignes);
 const duree = () => resultat.dureeMs+" "+T.ms;
 const joindre = nom => (dossier?.chemin||cap.dossier).replace(/[\\/]?$/,"\\")+nom;
 
+function ouvrirDocument(module, type, options, session) {
+  const definition=PSModules.modules().find(([id])=>id===module)?.[1].onglets?.[type];
+  if (!definition) throw Error(T.ongletInconnu);
+  const cle=options.id ?? type;
+  let doc=documents.find(d=>d.module===module && d.type===type && d.cle===cle && d.session?.id===session?.id);
+  if (!doc) {
+    doc={module,type,cle,session,definition,id:++prochainDocument,titre:options.titre ?? definition.titre,donnees:options.donnees};
+    documents.push(doc);
+  }
+  documentActif=doc.id;
+  rendre();
+  return doc.id;
+}
+function fermerDocument(id) {
+  const index=documents.findIndex(d=>d.id===id);
+  if (index<0) return;
+  documents.splice(index,1);
+  if (documentActif===id) documentActif=(documents[index] || documents[index-1])?.id ?? null;
+  rendre();
+}
+function contexteModule(module, cible={session:active}, doc) {
+  const {session}=cible;
+  return {capacites:cap,schema:session?.id===active?.id ? schema : [],...cible,
+    h,html,Grille,api,textes:PSModules.textes(module),
+    televerser: (fichier,id=session?.id)=>api("televerser?id="+encodeURIComponent(id || ""),fichier,true),
+    ouvrirDocument: (type,options={})=>ouvrirDocument(module,type,options,options.associerSession===false ? null : session),
+    fermerDocument: (id=doc?.id)=>fermerDocument(id)
+  };
+}
+function actionsModules(emplacement,cible) {
+  return PSModules.modules().flatMap(([module,definition])=>{
+    const contexte=contexteModule(module,cible);
+    return (definition[emplacement] || []).filter(a=>!a.visible || a.visible(contexte))
+      .map(a=>({a,contexte}));
+  });
+}
+function ouvrirMenu(e,cible) {
+  const actions=actionsModules("menuContextuel",cible);
+  if (!actions.length) return;
+  e.preventDefault();
+  const ancre=e.currentTarget, limites=ancre.getBoundingClientRect();
+  menu={actions,ancre,x:e.clientX || limites.left,y:e.clientY || limites.bottom};
+  rendre();
+  const element=document.getElementById("menu-modules");
+  if (element) {
+    element.style.left=Math.max(0,Math.min(menu.x,innerWidth-element.offsetWidth))+"px";
+    element.style.top=Math.max(0,Math.min(menu.y,innerHeight-element.offsetHeight))+"px";
+    element.querySelector("button:not(:disabled)")?.focus();
+  }
+}
+function fermerMenu(rendreFocus=false) {
+  if (!menu) return;
+  const {ancre}=menu;
+  menu=null;
+  rendre();
+  if (rendreFocus) ancre.focus();
+}
+document.addEventListener("pointerdown",e=>{
+  if (menu && !e.target.closest("#menu-modules")) fermerMenu();
+});
+document.addEventListener("keydown",e=>{
+  if (e.key==="Escape" && menu) fermerMenu(true);
+});
+
 async function naviguer(p) {
   dossier=await api("dossier?chemin="+encodeURIComponent(p));
   chemin="";
@@ -55,6 +122,7 @@ async function naviguer(p) {
 }
 async function accueil() {
   if (attente || ouverture) return;
+  documentActif=null;
   active=selection=resultat=null;
   schema=[];
   rendre();
@@ -62,6 +130,7 @@ async function accueil() {
 }
 async function choisir(s) {
   if (attente || ouverture) return;
+  documentActif=null;
   active=s; schema=[]; selection=resultat=null; attente=true; rendre();
   schema=await api("schema?id="+s.id);
   attente=false; rendre();
@@ -87,10 +156,13 @@ async function fermer() {
   await api("fermer",{id});
   attente=false;
   sessions=sessions.filter(s => s.id!==id);
+  documents=documents.filter(d=>d.session?.id!==id);
+  documentActif=null;
   await (sessions.length ? choisir(sessions[0]) : accueil());
 }
 async function lire(objet) {
   if (attente) return;
+  documentActif=null;
   selection=objet; resultat=null; attente=true; rendre();
   const sql='SELECT * FROM main."'+objet.nom.replaceAll('"','""')+'"';
   resultat=await api("executer",{id:active.id,sql,plafond:1000});
@@ -98,23 +170,29 @@ async function lire(objet) {
 }
 
 function Explorateur() {
-  function noeud(niveau,icone,nom,info,fn,sel=false,aide=nom) {
+  function noeud(niveau,icone,nom,info,fn,sel=false,aide=nom,cible) {
     return div("noeud "+(sel?"selectionne ":"")+(niveau===0?"base":""),
       h(fn?"button":"div",{class:"noeud-ligne",style:"--niveau:"+niveau,title:aide,
-        ...(fn ? {onClick:action(fn),disabled:attente} : {})},ic(icone),
+        ...(fn ? {onClick:action(fn),disabled:attente} : {}),
+        ...(cible ? {tabIndex:fn ? undefined : 0,onContextMenu:e=>ouvrirMenu(e,cible),
+          ...(cible.objet && !cible.colonne ? {draggable:true,onDragStart:e=>{
+            e.dataTransfer.effectAllowed="copy";
+            e.dataTransfer.setData("application/x-ps-sqlite-objet",JSON.stringify({id:cible.session.id,nom:cible.objet.nom,type:cible.objet.type}));
+          }} : {}),
+          onKeyDown:e=>{if(e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) ouvrirMenu(e,cible);}} : {})},ic(icone),
         h("span",{class:"noeud-nom"},nom),h("span",{class:niveau===3?"noeud-type":"noeud-info"},info)));
   }
   function groupe(type) {
     const liste=schema.filter(o=>o.type===type);
     return [noeud(1,"dossier-ouvert",type==="table"?T.tables:T.vues,liste.length),
       liste.map(o=>[noeud(2,type==="table"?"table":"vue",o.nom,o.nombre==null?"?":format(o.nombre),
-        ()=>lire(o),o===selection,o.erreur || o.nom+" · "+T.premier),
+        ()=>lire(o),o===selection,o.erreur || o.nom+" · "+T.premier,{session:active,objet:o}),
         o===selection && o.colonnes.map(c=>{
           const fk=o.cles.find(k=>k.de.toLowerCase()===c.nom.toLowerCase());
           const cle=[c.primaire ? T.pk+" "+c.primaire : "",fk ? T.fk+" → "+fk.table+"."+(fk.vers||T.pk) : ""].filter(Boolean).join(" · ");
           return noeud(3,c.primaire?"cle-primaire":fk?"cle-etrangere":"colonne",c.nom,
             [c.type||T.inconnu,c.primaire?T.pkCourt:"",fk?T.fkCourt:""].filter(Boolean).join(", "),
-            null,false,[c.nom, c.type, cle].filter(Boolean).join(" · "));
+            null,false,[c.nom, c.type, cle].filter(Boolean).join(" · "),{session:active,objet:o,colonne:c});
         })])];
   }
   return h("aside",{class:"panneau gauche"},
@@ -122,7 +200,7 @@ function Explorateur() {
       btn("ouvrir",T.ouvrir,accueil,"btn-icone btn-petit",attente),
       btn("actualiser",T.actualiser,()=>choisir(active),"btn-icone btn-petit",!active||attente)),
     div("panneau-corps",sessions.length ? div("arbre",sessions.map(s=>[
-      noeud(0,"base",s.nom,s.lectureSeule?T.ro:"",()=>choisir(s),active===s,s.chemin),
+      noeud(0,"base",s.nom,s.lectureSeule?T.ro:"",()=>choisir(s),active===s,s.chemin,{session:s}),
       active===s && [groupe("table"),groupe("view")]])) :
       div("vide",ic("base"),h("strong",null,T.aucune),T.aide)));
 }
@@ -190,6 +268,17 @@ function Travail() {
     div("vide",T.choisir));
 }
 
+function Onglets() {
+  const onglet=(id,icone,nom,fermable)=>h("div",{key:id ?? "socle",class:"onglet-doc"+(id===documentActif?" actif":"")},
+    h("button",{type:"button",role:"tab",id:"onglet-"+(id ?? "socle"),"aria-selected":id===documentActif,
+      "aria-controls":"document-"+(id ?? "socle"),class:"onglet-selection",
+      onClick:()=>{documentActif=id;rendre();}},ic(icone),h("span",{class:"nom"},nom)),
+    fermable && btn("fermer",T.fermerOnglet+" "+nom,()=>fermerDocument(id),"btn-icone btn-petit"));
+  return h("div",{class:"onglets-docs",role:"tablist","aria-label":T.documents},
+    onglet(null,active?"grille":"accueil",active?selection?.nom||T.espace:T.accueil,false),
+    documents.map(d=>onglet(d.id,d.definition.icone || "grille",d.titre,true)));
+}
+
 function rendre() {
   if (!cap) { racine.textContent=erreur||T.charger; return; }
   const stat=(s,classe="")=>h("span",{class:"etat-segment "+classe,title:s},s);
@@ -206,10 +295,22 @@ function rendre() {
       active ? [btn("fermer",T.fermer,fermer,"btn-discret",attente),h("span",{class:"separateur-outils"}),
         btn("executer",T.premier,()=>lire(selection||schema[0]),"btn-principal",attente||!schema.length),
         attente && btn("arreter",T.arreter,()=>api("interrompre",{id:active.id}),"btn-arreter")] :
-        btn("nouvelle-base",T.creer,()=>document.getElementById("nouveau").focus(),"btn-discret",cap.lectureSeule)),
+        btn("nouvelle-base",T.creer,async()=>{await accueil();document.getElementById("nouveau").focus();},"btn-discret",cap.lectureSeule),
+      actionsModules("barreOutils",{session:active,objet:selection,schema}).map(({a,contexte})=>
+        btn(a.icone || "grille",a.libelle,()=>a.executer(contexte),"btn-discret",a.desactive?.(contexte)))),
     h("main",{class:"zone-principale j0"},Explorateur(),div("doc",
-      div("onglets-docs",div("onglet-doc actif",ic(active?"grille":"accueil"),h("span",{class:"nom"},active?selection?.nom||T.espace:T.accueil))),
-      active?Travail():Accueil())),
+      Onglets(),
+      h("div",{id:"document-socle",role:"tabpanel","aria-labelledby":"onglet-socle",class:"document-contenu",hidden:documentActif!==null},
+        active?Travail():Accueil()),
+      documents.map(d=>h("div",{id:"document-"+d.id,key:d.id,role:"tabpanel","aria-labelledby":"onglet-"+d.id,
+        class:"document-contenu",hidden:documentActif!==d.id},
+        h(d.definition.rendre,{contexte:contexteModule(d.module,{session:d.session,schema:active===d.session?schema:[]},d),donnees:d.donnees}))))),
+    menu && h("div",{id:"menu-modules",class:"menu-modules","aria-label":T.actionsObjet,
+      style:{left:menu.x,top:menu.y}},
+      menu.actions.map(({a,contexte})=>btn(a.icone || "grille",a.libelle,()=>{
+        fermerMenu(true);
+        return a.executer(contexte);
+      },"btn-discret",a.desactive?.(contexte)))),
     h("footer",{class:"barre-etat"+(erreur?" etat-erreur":active?.lectureSeule?" etat-lecture-seule":"")},
       stat(attente?T.charger:active?T.connecte:T.pret),active&&stat(active.nom,"nom-base tronque"),active&&stat(mode(active)),
       stat(active?.chemin||location.host,"chemin tronque"),stat(T.sqlite+" "+cap.sqlite),

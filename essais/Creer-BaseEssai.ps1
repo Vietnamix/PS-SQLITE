@@ -2,8 +2,13 @@
 param([string]$Chemin = (Join-Path $PSScriptRoot 'ventes-essai.sqlite'))
 $ErrorActionPreference = 'Stop'
 if (-not ('PsSqlite.Session' -as [type])) {
-    $source = Get-ChildItem "$PSScriptRoot\..\src\interop\*.cs" | Sort-Object Name |
-        ForEach-Object { [IO.File]::ReadAllText($_.FullName) }
+    $interop = Join-Path (Split-Path $PSScriptRoot) 'src\interop'
+    $source = foreach ($d in $interop,(Join-Path $interop 'modules')) {
+        if (Test-Path -LiteralPath $d -PathType Container) {
+            Get-ChildItem -LiteralPath $d -File -Filter '*.cs' | Sort-Object Name |
+                ForEach-Object { [IO.File]::ReadAllText($_.FullName) }
+        }
+    }
     Add-Type -TypeDefinition ($source -join [Environment]::NewLine)
 }
 $chemin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Chemin)

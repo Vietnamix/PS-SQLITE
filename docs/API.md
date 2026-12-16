@@ -1,4 +1,4 @@
-# API locale de PS-SQLITE J0
+# API locale de PS-SQLITE J0.1
 
 ## Démarrer
 
@@ -8,7 +8,7 @@ Depuis le dossier du code, ouvrir la base d’essai en lecture seule avec le nav
 .\dist\PS-SQLITE.ps1 -Base .\essais\ventes-essai.sqlite -LectureSeule
 ```
 
-Sans `-Base`, l’application démarre sur l’accueil. `-Base` attend un fichier existant. `-Port` vaut 8780 par défaut. `-NoBrowser` conserve le lien dans la console sans lancer de navigateur. Ctrl+C arrête le serveur et ferme toutes les sessions. Une transaction non validée est annulée à la fermeture de sa connexion.
+Sans `-Base`, l’application démarre sur l’accueil. `-Base` attend un fichier existant. `-Port` vaut 8780 par défaut. `-NoBrowser` conserve le lien dans la console sans lancer de navigateur. Ctrl+C arrête l’écoute, annule les travaux SQLite en cours, attend les pipelines de requête et ferme les sessions. Une transaction non validée est annulée à la fermeture de sa connexion. Le serveur retire aussi les fichiers téléversés de chaque session.
 
 Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL système `winsqlite3.dll` et le droit d’écouter le préfixe local. Il ne configure aucune réservation d’URL.
 
@@ -17,7 +17,7 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 - Seul le préfixe `http://localhost:<port>/` est enregistré. Utiliser le lien de la console une seule fois dans le navigateur ou dans un client HTTP. Ne pas le transmettre ni le journaliser.
 - `GET /?jeton=<secret>` échange les 32 octets aléatoires encodés en hexadécimal contre un secret de session distinct. Le serveur envoie `303`, `Location: /` et le cookie `PSQL<port>` avec `Path=/`, `HttpOnly` et `SameSite=Strict`. Le jeton est consommé. Les autres accès, ressources comprises, exigent le cookie. Redémarrer le serveur pour obtenir un nouveau lien si le cookie a été perdu.
 - Le serveur accepte les requêtes de boucle locale. Le gestionnaire contrôle `Host` contre `localhost:<port>` et `127.0.0.1:<port>`. Un en-tête `Origin` présent doit valoir `http://` suivi du même hôte et du même port. HTTP.sys peut refuser un hôte avant le gestionnaire.
-- Les POST attendent un objet JSON en UTF-8, le type `application/json` et une longueur connue de 1 048 576 octets au maximum. Le transfert segmenté des corps de requête est refusé. Les réponses de succès de l’API utilisent le statut 200 et le type `application/json` en UTF-8.
+- Les POST JSON attendent un objet en UTF-8, le type `application/json` et une longueur connue de 1 048 576 octets au maximum. La route de téléversement accepte un flux binaire à longueur connue ou en transfert segmenté. Les réponses JSON utilisent le type `application/json` en UTF-8.
 - Le cookie donne accès aux fichiers du compte qui a lancé le script, y compris en écriture hors lecture seule. La route SQL accepte des lots arbitraires. Réserver ce service à une session locale de confiance.
 - L’identifiant `id` est opaque et valable jusqu’à la fermeture de la session ou du serveur. Tous les clients possédant le même cookie voient les mêmes sessions. Les travaux d’une session s’exécutent en série sur son thread propriétaire.
 
@@ -34,6 +34,8 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `GET /api/schema?id=…` | Identifiant de session | Tableau des tables et vues de `main` |
 | `POST /api/executer` | `id`, `sql`, éventuellement `noms`, `valeurs`, `plafond` | Jeux de lignes et bilan du lot |
 | `POST /api/interrompre` | `{"id":"…"}` | `{"interrompu":true}` si un travail était en cours, sinon `false` dans le même objet |
+| `POST /api/televerser?id=…` | Session dans la requête d’URL, octets dans le corps | Identifiant du téléversement et taille en octets |
+| `GET /api/modules/a-propos` | Aucune | Objet `{produit, sqlite}` du module témoin |
 
 ### Capacités
 
@@ -50,6 +52,14 @@ Exemple de session avec un identifiant fictif
 ```
 
 Le mode global `-LectureSeule` prime sur le mode demandé pour la session. Par défaut, l’ouverture demande la lecture et l’écriture. Utiliser le champ `lectureSeule` de la réponse pour connaître le mode effectif. Les clés étrangères sont activées et l’attente sur verrou est de 5 000 ms à l’ouverture. Aucun passage automatique en WAL. L’autorisateur refuse notamment ATTACH, DETACH et les modifications de `query_only`, `trusted_schema` et `writable_schema`.
+
+### Téléversement
+
+Envoyer les octets du fichier dans le corps avec `Content-Type: application/octet-stream`. Le serveur lit le flux par blocs et produit par exemple `{"id":"ee019aa557fa4a11b869c2dd3411710f","taille":532}`. Cet identifiant désigne un fichier dans la session de la requête. Le module peut le relire avec `Session.OuvrirTeleversement(id)`. Le serveur retire les écritures incomplètes et le dossier de la session à sa fermeture.
+
+`-TailleMaxTeleversement` fixe la limite **par fichier**, en octets, de 1 à 2 147 483 647. La valeur par défaut est 67 108 864 octets (64 Mio). `-DossierTemporaire` choisit la racine des dossiers de session. Par défaut, le serveur utilise le répertoire temporaire Windows du compte. Les fichiers sont stockés sous un nom généré par le serveur. Le téléversement est disponible même pour une session SQLite en lecture seule. La politique de lecture seule continue de régir les opérations SQL.
+
+Le serveur renvoie `404` si la session est introuvable, `413` si la longueur annoncée ou le flux reçu dépasse la limite et `415` si le type du corps est incorrect. Une longueur connue qui ne correspond pas au flux lu produit une erreur. Les contrôles de boucle locale, d’origine et de cookie s’appliquent à cette route.
 
 ### Schéma
 

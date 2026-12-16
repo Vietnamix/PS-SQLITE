@@ -1,15 +1,17 @@
-﻿# Charger les définitions du fichier livré sans appeler sa dernière instruction.
+﻿param([switch]$Mesurer)
+# Charger les définitions du fichier livré sans appeler sa dernière instruction.
 $racine=Split-Path $PSScriptRoot
-$dist=Join-Path $racine 'dist\PS-SQLITE.ps1'
+$dist=if ($env:PSSQLITE_SCRIPT_TEST) { $env:PSSQLITE_SCRIPT_TEST } else { Join-Path $racine 'dist\PS-SQLITE.ps1' }
 $baseEssai=Join-Path $racine 'essais\ventes-essai.sqlite'
 $contenu=[IO.File]::ReadAllText($dist).TrimEnd()
 if (!$contenu.EndsWith('Start-PsSqliteServeur')) { throw "Point d’entrée manquant." }
-. ([scriptblock]::Create($contenu.Substring(0,$contenu.LastIndexOf('Start-PsSqliteServeur')))) -NoBrowser
+. ([scriptblock]::Create($contenu.Substring(0,$contenu.LastIndexOf('Start-PsSqliteServeur')))) -NoBrowser -MesurerDemarrage:$Mesurer
 $longue='WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100000000) SELECT sum(i) FROM n'
 
 function New-PsSqliteSimulation {
     param($Etat,[string]$Route,[string]$Json,[switch]$Anonyme,[string]$Autorite,
-          [string]$Origine,[hashtable]$Parametres=@{},[long]$Taille=-1,[string]$Type='application/json')
+          [string]$Origine,[hashtable]$Parametres=@{},[long]$Taille=[long]::MinValue,
+          [string]$Type='application/json',[byte[]]$Binaire)
     if (!$Autorite) { $Autorite = "localhost:$($Etat.Port)" }
     $entetes = [Net.WebHeaderCollection]::new()
     $entetes['Host']=$Autorite
@@ -18,14 +20,15 @@ function New-PsSqliteSimulation {
     if (!$Anonyme) { $cookies.Add([Net.Cookie]::new("PSQL$($Etat.Port)",$Etat.Cookie)) }
     $query=[Collections.Specialized.NameValueCollection]::new()
     foreach ($cle in $Parametres.Keys) { $query.Add($cle,$Parametres[$cle]) }
-    $octets = [Text.Encoding]::UTF8.GetBytes($Json)
-    if ($Taille -eq -1) { $Taille=$octets.Length }
+    $post = $Json -or $PSBoundParameters.ContainsKey('Binaire')
+    $octets = if ($PSBoundParameters.ContainsKey('Binaire')) { ,$Binaire } else { ,([Text.Encoding]::UTF8.GetBytes($Json)) }
+    if ($Taille -eq [long]::MinValue) { $Taille=$octets.Length }
     $demande = @{
         Headers=$entetes; Url=@{AbsolutePath=$Route}; QueryString=$query; Cookies=$cookies
         RemoteEndPoint=@{Address=[Net.IPAddress]::Loopback}
-        HttpMethod=$(if ($Json) {'POST'} else {'GET'})
+        HttpMethod=$(if ($post) {'POST'} else {'GET'})
         InputStream=[IO.MemoryStream]::new($octets); ContentLength64=$Taille; ContentType=$Type
-        HasEntityBody=[bool]$Json
+        HasEntityBody=[bool]$post
     }
     $reponse = @{Headers=[Net.WebHeaderCollection]::new(); OutputStream=[IO.MemoryStream]::new()}
     return @{Request=$demande; Response=$reponse}

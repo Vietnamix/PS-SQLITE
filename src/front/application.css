@@ -1,4 +1,11 @@
 #racine { height:100%; }
+.document-contenu { display:flex; flex:1; flex-direction:column; min-height:0; overflow:auto; }
+.document-contenu[hidden] { display:none; }
+.onglets-docs { overflow-x:auto; }
+.onglet-doc { flex:none; }
+.onglet-selection { display:flex; align-items:center; gap:var(--e-2); color:inherit; }
+.menu-modules { position:fixed; z-index:9; display:grid; padding:var(--e-1); background:var(--fond-surface); border:1px solid var(--bord); box-shadow:var(--ombre-2); }
+.menu-modules button { justify-content:flex-start; }
 .app { min-width:0; min-height:0; }
 .zone-principale.j0 { grid-template-columns:var(--l-explorateur) minmax(0,1fr); }
 .j0 .gauche { border-right:1px solid var(--bord); }

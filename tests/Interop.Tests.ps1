@@ -65,6 +65,55 @@ Describe 'Interop avec la DLL de Windows' {
         } finally { $c.Dispose() }
     }
 
+    It 'réutilise une instruction préparée, efface les liaisons et retrouve un état valide après une contrainte' {
+        $c=[PsSqlite.Connexion]::new(':memory:',$false,$true)
+        try {
+            $null=$c.Lire('CREATE TABLE t(id INTEGER PRIMARY KEY, valeur TEXT)')
+            $ins=$c.Preparer('INSERT INTO t VALUES (?1,?2)')
+            try {
+                $ins.Lier(1,1); $ins.Lier(2,'Été')
+                $ins.Avancer() | Should -BeFalse
+                $ins.Reinitialiser()
+                $ins.Lier(1,2)
+                $ins.Avancer() | Should -BeFalse
+                $ins.Reinitialiser()
+                $ins.Lier(1,1)
+                { $ins.Avancer() } | Should -Throw
+                { $ins.Reinitialiser() } | Should -Throw
+                $ins.Lier(1,3)
+                $ins.Avancer() | Should -BeFalse
+            } finally { $ins.Dispose() }
+            { $ins.Avancer() } | Should -Throw
+            { $c.Preparer('SELECT 1; SELECT 2') } | Should -Throw
+            $lecture=$c.Preparer('SELECT valeur FROM t ORDER BY id')
+            try {
+                $lecture.Avancer() | Should -BeTrue
+                $lecture.LireColonne(0) | Should -BeExactly 'Été'
+                $lecture.Avancer() | Should -BeTrue
+                ($null -eq $lecture.LireColonne(0)) | Should -BeTrue
+            } finally { $lecture.Dispose() }
+            $c.Interrompre()
+            $annulee=$c.Preparer('INSERT INTO t VALUES (4,NULL)')
+            try { { $annulee.Avancer() } | Should -Throw '*interrompue*' }
+            finally { $annulee.Dispose() }
+        } finally { $c.Dispose() }
+    }
+
+    It "annule une transaction sans perdre le signal d’interruption" {
+        $f=Join-Path $TestDrive 'retour-arriere.sqlite'
+        $c=[PsSqlite.Connexion]::new($f,$false,$true)
+        try {
+            $null=$c.Lire('CREATE TABLE t(v); BEGIN; INSERT INTO t VALUES (1)')
+            $c.Interrompre()
+            $c.AnnulerTransaction()
+            $c.AnnulerTransaction()
+            { $c.VerifierAnnulation() } | Should -Throw '*interrompue*'
+            $lecteur=[PsSqlite.Connexion]::new($f,$true,$false)
+            try { $lecteur.Lire('SELECT count(*) FROM t')[0][0] | Should -Be 0 }
+            finally { $lecteur.Dispose() }
+        } finally { $c.Dispose() }
+    }
+
     It 'situe une erreur dans le lot en octets UTF-8 et réutilise la connexion' {
         $c=[PsSqlite.Connexion]::new(':memory:',$false,$true)
         try {

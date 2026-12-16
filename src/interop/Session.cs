@@ -7,12 +7,13 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-public sealed class Session : IDisposable {
+public sealed partial class Session : IDisposable {
     readonly BlockingCollection<Action<Connexion>> file = new BlockingCollection<Action<Connexion>>();
     readonly Thread thread;
     readonly object verrou = new object();
+    readonly object verrouDisposition = new object();
     Connexion courante;
-    bool fermeture;
+    bool fermeture, disposee;
     public readonly string Id = Guid.NewGuid().ToString("N");
     public readonly string Chemin;
     public readonly bool LectureSeule;
@@ -55,11 +56,14 @@ public sealed class Session : IDisposable {
     }
 
     internal Task<string> Planifier(Func<Connexion,string> action) {
-        var resultat = new TaskCompletionSource<string>();
+        var resultat = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (verrou) {
             if (fermeture) throw new InvalidOperationException("Session fermée.");
             file.Add(delegate(Connexion c) {
-                try { resultat.SetResult(action(c)); }
+                try {
+                    c.VerifierAnnulation();
+                    resultat.SetResult(action(c));
+                }
                 catch (Exception e) { resultat.SetException(e); }
             });
         }
@@ -80,15 +84,24 @@ public sealed class Session : IDisposable {
             return true;
         }
     }
-    public void Dispose() {
+    public void CommencerFermeture() {
         lock (verrou) {
             if (fermeture) return;
             fermeture = true;
             file.CompleteAdding();
             Interrompre();
         }
-        thread.Join();
-        file.Dispose();
+    }
+
+    public void Dispose() {
+        CommencerFermeture();
+        lock (verrouDisposition) {
+            if (disposee) return;
+            thread.Join();
+            file.Dispose();
+            NettoyerTeleversements();
+            disposee = true;
+        }
     }
 }
 }

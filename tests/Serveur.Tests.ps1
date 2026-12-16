@@ -7,14 +7,18 @@ Describe 'Gestionnaire du fichier assemblé, transport en mémoire' {
     It 'embarque le code, les ressources et les deux licences en UTF-8' {
         ([IO.File]::ReadAllBytes($dist)[0..2] -join ',') | Should -Be '239,187,191'
         $requete.Trim() | Should -BeExactly ([IO.File]::ReadAllText("$racine\src\serveur\Requete.ps1").Trim())
-        $cs=Get-ChildItem "$racine\src\interop\*.cs" | Sort-Object Name | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }
+        $cs=foreach ($d in "$racine\src\interop","$racine\src\interop\modules") {
+            Get-ChildItem -LiteralPath $d -Filter '*.cs' | Sort-Object Name | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }
+        }
         ($source.Trim() -replace '\r\n', "`n") | Should -BeExactly ((($cs -join [Environment]::NewLine).Trim()) -replace '\r\n', "`n")
         foreach ($f in Get-ChildItem "$racine\src\front" -Recurse -File) {
             $route=$f.FullName.Substring("$racine\src\front".Length).Replace('\','/')
             if ($route -eq '/index.html') { $route='/' }
             $r=Invoke-PsSqliteSimulation $etat $route
             $r.StatusCode | Should -Be 200
-            $r.Texte | Should -BeExactly ([IO.File]::ReadAllText($f.FullName))
+            if ($route -eq '/') {
+                $r.Texte | Should -Match '(?s)registre\.js.*modules/a-propos\.js.*application\.js'
+            } else { $r.Texte | Should -BeExactly ([IO.File]::ReadAllText($f.FullName)) }
         }
         foreach ($nom in 'preact','htm') {
             $fichiers['/'].Texte | Should -Match "vendor/$nom.umd.js"
