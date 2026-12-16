@@ -12,7 +12,11 @@ Sans `-Base`, l’application démarre sur l’accueil. `-Base` attend un fichie
 
 Sans `-Port`, le script essaie de démarrer l’écoute sur 8780. En cas de conflit, il passe au port suivant, jusqu’à 8789 inclus. Un autre échec, par exemple un refus d’accès, arrête la tentative. Avec `-Port`, seul le port demandé est essayé. Utilisez toujours le lien affiché par la console. L’adresse et le nom du cookie dépendent du port retenu.
 
-Avec `powershell.exe -File` ou `pwsh -File`, le serveur utilise temporairement UTF-8 pour la sortie de la console et rétablit l’encodage initial à la fin, y compris si l’écoute échoue.
+Avec `powershell.exe -File` ou `pwsh -File`, le serveur écrit les messages de démarrage et d’arrêt sur la sortie standard. Il envoie les avertissements et les erreurs sur la sortie d’erreur. Un échec de l’écoute renvoie le code 1.
+
+Si les deux flux aboutissent directement à la console, le serveur utilise temporairement UTF-8 et rétablit l’encodage initial à la fin, y compris si l’écoute échoue. Dès qu’un flux est redirigé, les deux gardent la page de codes de sortie de la console au lancement. Cela vaut aussi pour une capture PowerShell avec `2>&1`. Sous `cmd.exe`, lisez les fichiers redirigés avec cette même page de codes.
+
+Un programme qui décode les octets avec un autre encodage, par exemple Windows-1252 pour une console IBM437, peut encore afficher des caractères incorrects. Le serveur ne peut pas détecter ce choix du lecteur. Les caractères absents de la page de codes peuvent aussi être remplacés.
 
 ## Arrêter le serveur
 

@@ -215,11 +215,13 @@ $initial=[Console]::OutputEncoding
 try {
     [Console]::OutputEncoding=[Text.Encoding]::GetEncoding(850)
     $exe=(Get-Process -Id $PID).Path
-    & $exe -NoProfile -File $Script -Port $Port -NoBrowser -MesurerDemarrage
+    # Décoder ici en 850. Le lanceur de Pester lit son propre flux en UTF-8.
+    $capture=& $exe -NoProfile -File $Script -Port $Port -NoBrowser -MesurerDemarrage 2>&1
     $code=$LASTEXITCODE
     # Une nouvelle console .NET relit la page active sans utiliser le cache du parent.
     $apres=& powershell.exe -NoProfile -Command '[Console]::OutputEncoding.CodePage'
 } finally { [Console]::OutputEncoding=$initial }
+foreach ($ligne in $capture) { [Console]::WriteLine($ligne.ToString()) }
 "Sortie $code, encodage $apres"
 '@
         [IO.File]::WriteAllText($essai,$sourceEssai,[Text.UTF8Encoding]::new($true))
@@ -239,7 +241,7 @@ try {
             $ecoute.Close()
         }
         ($sortie -join ' ') | Should -Match 'Capacités et routes'
-        ($sortie -join ' ') | Should -Match 'Écoute impossible.*Vérifiez'
+        ($sortie -join ' ') | Should -Match 'Écoute impossible.*Vérifiez.*déjà utilisé'
         ($sortie -join ' ') | Should -Match 'Sortie 1, encodage 850'
     }
 

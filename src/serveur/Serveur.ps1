@@ -117,7 +117,10 @@ function Start-PsSqliteServeur {
         [IO.Path]::GetFullPath($arguments[$i+1]) -eq $PSCommandPath
     $initial = $null
     try {
-        if ($direct -and [Console]::OutputEncoding.CodePage -ne 65001) {
+        # Le parent décode les flux redirigés avec la page de codes du lancement.
+        # OutputEncoding est commun aux deux flux, même si un seul est redirigé.
+        if ($direct -and ![Console]::IsOutputRedirected -and ![Console]::IsErrorRedirected -and
+            [Console]::OutputEncoding.CodePage -ne 65001) {
             $initial = [Console]::OutputEncoding
             [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
         }
