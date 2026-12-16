@@ -185,7 +185,9 @@ try {
             Start-Sleep -Milliseconds 50
             continue
         }
-        $cible = $liste | ConvertFrom-Json | Where-Object {
+        # Sous Windows PowerShell 5.1, ConvertFrom-Json émet le tableau en un seul bloc.
+        $cibles = $liste | ConvertFrom-Json
+        $cible = $cibles | Where-Object {
             $_.type -eq 'page' -and $_.url -eq "http://localhost:$port/" -and $_.title -eq $cle
         } | Select-Object -First 1
         if ($cible) {
