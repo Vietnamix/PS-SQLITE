@@ -12,43 +12,76 @@ $scriptLivre=(Resolve-Path -LiteralPath $Script).ProviderPath
 $copie=Join-Path $travail ("ventes-édition-"+[guid]::NewGuid().ToString('N')+".sqlite")
 $action=@'
 (async () => {
+  // Runtime.evaluate attend la promesse et dispose de 15 secondes pour toute l’action.
+  const limite=performance.now()+12000;
   const attendre = async (test,message) => {
-    for (let i=0;i<200;i++) {
+    while (performance.now()<limite) {
+      const erreur=document.querySelector(".ed-erreur,.alerte,.edition-donnees .ed-info");
+      if (erreur) throw Error(message+" "+erreur.textContent.trim());
       const resultat=test();
       if (resultat) return resultat;
-      const erreur=document.querySelector(".ed-erreur,.alerte");
-      if (erreur) throw Error(erreur.textContent);
       await new Promise(ok=>setTimeout(ok,35));
     }
     throw Error(message);
   };
+  const apresRendu=()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
   const chemin=document.querySelector("#chemin");
+  const bouton=document.querySelector(".zone-ouvrir button.btn-principal");
+  if (!chemin || !bouton || bouton.disabled) throw Error("Formulaire d’ouverture indisponible.");
+  chemin.focus();
   chemin.value=CHEMIN_COPIE;
   chemin.dispatchEvent(new Event("input",{bubbles:true}));
-  chemin.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+  bouton.click();
   const clients=await attendre(()=>[...document.querySelectorAll(".arbre button")].find(b=>
     b.querySelector(".noeud-nom")?.textContent==="clients"),"Table clients absente.");
   clients.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}));
   const menu=await attendre(()=>[...document.querySelectorAll("#menu-modules button")].find(b=>
     b.textContent.trim()==="Modifier les 200 premières lignes"),"Commande d’édition absente.");
+  if (menu.disabled) throw Error("Commande d’édition désactivée.");
   menu.click();
   const doc=await attendre(()=>document.querySelector(".edition-donnees .grille tbody td.num")?.closest(".edition-donnees"),
     "Grille absente.");
   const colonne=[...doc.querySelectorAll("th")].findIndex(c=>c.textContent==="nom");
   if (colonne<1) throw Error("Colonne nom introuvable.");
-  const cellule=i=>doc.querySelectorAll("tbody tr")[i].cells[colonne];
-  const ouvrir=i=>cellule(i).dispatchEvent(new MouseEvent("dblclick",{bubbles:true,cancelable:true,detail:2}));
-  const touche=key=>document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true}));
-  ouvrir(0);
-  const saisie=doc.querySelector("textarea");
+  const cellule=i=>doc.querySelectorAll("tbody tr")[i]?.cells[colonne];
+  const ouvrir=i=>{
+    const cible=cellule(i);
+    if (!cible) throw Error("Cellule nom absente à la ligne "+(i+1)+".");
+    cible.dispatchEvent(new MouseEvent("dblclick",{bubbles:true,cancelable:true,detail:2}));
+    const champ=cellule(i)?.querySelector("textarea");
+    if (!champ) throw Error("Saisie du nom impossible à la ligne "+(i+1)+".");
+    return champ;
+  };
+  const saisie=ouvrir(0);
   saisie.value="Lévêque";
   saisie.dispatchEvent(new Event("input",{bubbles:true}));
-  touche("Enter");
-  await attendre(()=>doc.getAttribute("aria-busy")!=="true" && cellule(0).textContent==="Lévêque" &&
-    doc.querySelector(".ed-journal").textContent.includes("UPDATE"),"Écriture non confirmée.");
-  doc.querySelector(".ed-journal").open=true;
+  saisie.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+  const journal=doc.querySelector(".ed-journal");
+  const resume=journal?.querySelector("summary");
+  if (!resume) throw Error("Journal SQL introuvable.");
+  await attendre(()=>doc.getAttribute("aria-busy")!=="true" && cellule(0)?.textContent==="Lévêque" &&
+    doc.querySelector(".grille-pied")?.textContent.includes("Ligne enregistrée.") &&
+    journal.textContent.includes("UPDATE") && resume.textContent==="Journal SQL (3)",
+    "Écriture non confirmée.");
+  resume.click();
+  // Le redimensionnement reconstruit les lignes et ferme toute saisie déjà ouverte.
+  await apresRendu();
   ouvrir(1);
-  touche("F2");
+  await apresRendu();
+})().catch(e=>{
+  document.documentElement.dataset.erreurCaptureEdition=e?.message || String(e);
+})
+'@
+# Capturer.ps1 évalue cette condition après la résolution de l’action.
+$attendre=@'
+(() => {
+  const erreur=document.documentElement.dataset.erreurCaptureEdition;
+  if (erreur) throw Error(erreur);
+  if (!document.querySelector(".edition-donnees .ed-journal")?.open) throw Error("Journal SQL fermé.");
+  const champ=document.querySelector('.edition-donnees textarea[aria-label="nom"]');
+  if (!champ || champ!==document.activeElement || champ.closest("tr").cells[0].textContent!=="2")
+    throw Error("Le champ nom de la deuxième ligne n’est plus actif après le rendu.");
+  return true;
 })()
 '@
 try {
@@ -56,7 +89,7 @@ try {
     $action=$action.Replace('CHEMIN_COPIE',(ConvertTo-Json -InputObject $copie -Compress))
     $options=@{
         Port=$Port;PortEdge=$PortEdge;Travail=$travail;Script=$scriptLivre;Base=''
-        Nom='j3-edition';Action=$action;Attendre='document.querySelector(".edition-donnees textarea")'
+        Nom='j3-edition';Action=$action;Attendre=$attendre
     }
     & "$PSScriptRoot\Capturer.ps1" @options
 } finally {
