@@ -23,6 +23,12 @@
 .carte-corps { flex:auto; overflow:auto; }
 .parcours { flex:auto; border:1px solid var(--bord); border-radius:var(--r-2); min-height:100px; }
 .parcours .ligne { background:var(--fond-panneau); border-bottom:1px solid var(--bord); }
+.modale.choix-fichier { width:min(640px, calc(100vw - 32px)); height:min(540px, calc(100vh - 32px)); padding:0; color:var(--texte); }
+.choix-fichier:not([open]) { display:none; }
+.choix-fichier::backdrop { background:var(--fond-voile); }
+.choix-fichier .modale-corps { flex:1; }
+.choix-fichier .parcours { height:auto; flex:1; min-height:0; }
+.choix-fichier .modale-pied { justify-content:flex-end; }
 .etat-segment.nom-base { display:block; line-height:var(--h-barre-etat); max-width:20%; }
 .j0 .doc { background:var(--fond-surface); }
 .entree.choisie { background:var(--fond-selection); }

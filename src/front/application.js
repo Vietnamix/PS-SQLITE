@@ -8,6 +8,8 @@ let activationSession=0, prochaineLectureSchema=0, derniereLectureSchema=0;
 let ouverture=false;
 let documents=[], documentActif=null, prochainDocument=0, menu=null;
 let dossier, chemin="", nouveau="", ro=false, recents=[];
+let choixFichier=null;
+const derniersDossiers=new Map();
 try {
   const liste = JSON.parse(localStorage.getItem("psql.recents"));
   if (Array.isArray(liste)) recents = liste.filter(p => typeof p === "string").slice(0,10);
@@ -76,7 +78,7 @@ function contexteModule(module, cible={session:active}, doc) {
   const {session}=cible;
   const id=session?.id;
   return {capacites:cap,schema:session?.id===active?.id ? schema : [],...cible,
-    h,html,Grille,api,textes:PSModules.textes(module),
+    h,html,Grille,api,choisirFichier,textes:PSModules.textes(module),
     actualiserSchema: async () => {
       if (id==null || id!==active?.id) return;
       const activation=activationSession;
@@ -133,10 +135,68 @@ document.addEventListener("keydown",e=>{
   if (e.key==="Escape" && menu) fermerMenu(true);
 });
 
+function lireDossier(p,type,parentSiFichier=false) {
+  let route="dossier?chemin="+encodeURIComponent(p);
+  if (type !== undefined) route+="&type="+encodeURIComponent(type);
+  if (parentSiFichier) route+="&parentSiFichier=1";
+  return api(route);
+}
 async function naviguer(p) {
-  dossier=await api("dossier?chemin="+encodeURIComponent(p));
+  dossier=await lireDossier(p);
   chemin="";
   rendre();
+}
+function choisirFichier({type="bases",titre=T.choisirFichier,chemin=""}={}) {
+  if (choixFichier) return Promise.resolve(null);
+  return new Promise(resoudre=>{
+    const choix={type,titre,resoudre,ancre:document.activeElement};
+    choixFichier=choix;
+    rendre();
+    document.getElementById("choix-fichier").showModal();
+    const depart=chemin.trim();
+    const destinations=[];
+    if (depart) destinations.push({chemin:depart,parentSiFichier:true});
+    for (const p of new Set([derniersDossiers.get(type),cap.dossier])) {
+      if (p && p!==depart) destinations.push({chemin:p});
+    }
+    naviguerChoix(choix,destinations);
+  });
+}
+async function naviguerChoix(choix,destinations,ancre) {
+  if (choix.attente) return;
+  choix.attente=true;
+  choix.erreur="";
+  rendre();
+  for (const {chemin,parentSiFichier} of destinations) {
+    try {
+      const dossier=await lireDossier(chemin,choix.type,parentSiFichier);
+      if (choixFichier!==choix) return;
+      choix.dossier=dossier;
+      choix.selection=null;
+      choix.erreur="";
+      derniersDossiers.set(choix.type,dossier.chemin);
+      break;
+    } catch (e) {
+      if (choixFichier!==choix) return;
+      choix.erreur=e.message;
+    }
+  }
+  choix.attente=false;
+  const replacerFocus=ancre && document.activeElement===ancre;
+  rendre();
+  if (replacerFocus && !choix.erreur) {
+    const modale=document.getElementById("choix-fichier");
+    (modale.querySelector(".entree") || modale.querySelector(".parcours .btn:not(:disabled)") ||
+      modale.querySelector(".modale-pied button")).focus();
+  }
+}
+function terminerChoix(chemin=null) {
+  const {ancre,resoudre}=choixFichier;
+  choixFichier=null;
+  document.getElementById("choix-fichier").close();
+  rendre();
+  if (ancre?.isConnected) ancre.focus();
+  resoudre(chemin);
 }
 async function accueil() {
   if (attente || ouverture) return;
@@ -229,6 +289,43 @@ function Explorateur() {
       div("vide",ic("base"),h("strong",null,T.aucune),T.aide)));
 }
 
+function Parcours({dossier,selection,naviguer,selectionner,valider,entreeValide=false,
+    iconeFichier="base",messageVide=T.aucunFichier,attente}) {
+  const entrees=(dossier?.entrees||[]).slice().sort((a,b)=>b.dossier-a.dossier||a.nom.localeCompare(b.nom,"fr"));
+  return div("parcours",
+    div("ligne",btn("chevron-haut",T.dossier,e=>naviguer(dossier.parent,e.currentTarget),"btn-icone",!dossier?.parent),
+      h("span",{class:"tronque mono",title:dossier?.chemin},dossier?.chemin)),
+    h("div",{class:"defile","aria-busy":attente},
+      entrees.length ? entrees.map(f=>h("button",{
+        key:f.chemin,type:"button",class:"entree"+(selection===f.chemin?" choisie":""),title:f.chemin,
+        "aria-pressed":f.dossier ? undefined : selection===f.chemin,
+        onClick:action(e=>f.dossier ? naviguer(f.chemin,e.currentTarget) : selectionner(f.chemin)),
+        onDblClick:action(()=>!f.dossier && valider(f.chemin)),
+        onKeyDown:entreeValide && !f.dossier ? e=>{
+          if (e.key==="Enter") { e.preventDefault(); valider(f.chemin); }
+        } : undefined
+      },ic(f.dossier?"dossier":iconeFichier),h("span",{class:"tronque"},f.nom))) :
+        messageVide && div("vide",messageVide)));
+}
+
+function ChoixFichier(choix) {
+  const valider=p=>{ if (!choix.attente) terminerChoix(p); };
+  return h("dialog",{id:"choix-fichier",class:"modale choix-fichier","aria-labelledby":"titre-choix-fichier",
+    onCancel:e=>{e.preventDefault();terminerChoix();}},
+    div("modale-entete",h("h2",{id:"titre-choix-fichier"},choix.titre)),
+    div("modale-corps",
+      Parcours({dossier:choix.dossier,selection:choix.selection,entreeValide:true,attente:choix.attente,
+        iconeFichier:choix.type==="bases" ? "base" : "fichier",
+        messageVide:choix.attente ? T.charger : choix.dossier ? T.aucunFichierChoix : "",
+        naviguer:(chemin,ancre)=>naviguerChoix(choix,[{chemin}],ancre),
+        selectionner:p=>{ if (!choix.attente) { choix.selection=p; rendre(); } },valider}),
+      choix.erreur && h("div",{role:"alert"},choix.erreur)),
+    div("modale-pied",
+      h("button",{type:"button",class:"btn",autoFocus:true,onClick:()=>terminerChoix()},T.annulerChoix),
+      h("button",{type:"button",class:"btn btn-principal",disabled:!choix.selection||choix.attente,
+        onClick:()=>valider(choix.selection)},T.ouvrirAction)));
+}
+
 function Accueil() {
   const champ = (id,valeur,texte,modifier,entree) => h("input",{id,class:"saisie mono",value:valeur,placeholder:texte,
     disabled:id==="nouveau" && cap.lectureSeule,
@@ -238,7 +335,6 @@ function Accueil() {
     const parent=chemin.replace(/[^\\/]+\.(sqlite3?|db3?)$/i,"");
     return naviguer(/^[a-z]:|^[\\/]/i.test(parent) ? parent : joindre(parent));
   };
-  const entrees=(dossier?.entrees||[]).slice().sort((a,b)=>b.dossier-a.dossier||a.nom.localeCompare(b.nom,"fr"));
   return div("accueil",
     div("accueil-entete",ic("marque"),div("titres",h("h1",null,T.titre),
       h("span",{class:"texte-2"},T.moteur+" · "+T.sqlite+" "+cap.sqlite+" · "+T.dll))),
@@ -246,13 +342,7 @@ function Accueil() {
       h("section",{class:"carte zone-ouvrir"},titre("ouvrir",T.ouvrir),
         div("carte-corps",h("label",{for:"chemin"},T.fichier),
           div("ligne",champ("chemin",chemin,T.chemin,p=>chemin=p,()=>ouvrir(chemin)),btn("dossier-ouvert",T.parcourir,explorer,"")),
-          div("parcours",div("ligne",btn("chevron-haut",T.dossier,()=>naviguer(dossier.parent),"btn-icone",!dossier?.parent),
-            h("span",{class:"tronque mono",title:dossier?.chemin},dossier?.chemin)),
-            div("defile",entrees.length ? entrees.map(f=>h("button",{class:"entree"+(chemin===f.chemin?" choisie":""),title:f.chemin,onClick:action(()=>{
-              if(f.dossier) return naviguer(f.chemin);
-              chemin=f.chemin; rendre();
-            }),onDblClick:action(()=>!f.dossier && ouvrir(f.chemin))},ic(f.dossier?"dossier":"base"),h("span",{class:"tronque"},f.nom))) :
-              div("vide",T.aucunFichier))),
+          Parcours({dossier,selection:chemin,naviguer,selectionner:p=>{chemin=p;rendre();},valider:ouvrir}),
           h("label",{class:"ligne"},h("input",{type:"checkbox",checked:ro,disabled:cap.lectureSeule,onChange:e=>ro=e.target.checked}),T.ro)),
         div("carte-pied",btn("ouvrir",T.ouvrirAction,()=>ouvrir(chemin),"btn-principal"))),
       h("section",{class:"carte"},titre("nouvelle-base",T.creer),div("carte-corps",
@@ -339,7 +429,8 @@ function rendre() {
       stat(attente?T.charger:active?T.connecte:T.pret),active&&stat(active.nom,"nom-base tronque"),active&&stat(mode(active)),
       stat(active?.chemin||location.host,"chemin tronque"),stat(T.sqlite+" "+cap.sqlite),
       stat(T.shell+" "+cap.powershell,"secondaire"),resultat&&[stat(duree()),stat(compte(resultat.jeux[0].nombre))]),
-    erreur && div("alerte ligne",ic("erreur"),erreur,btn("fermer",T.annuler,()=>{erreur="";rendre();},"btn-icone")));
+    erreur && div("alerte ligne",ic("erreur"),erreur,btn("fermer",T.annuler,()=>{erreur="";rendre();},"btn-icone")),
+    choixFichier && ChoixFichier(choixFichier));
   render(app,racine);
   for (const p of racine.querySelectorAll(".picto")) {
     const nom=p.dataset.nom;

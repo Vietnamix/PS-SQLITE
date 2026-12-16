@@ -5,6 +5,8 @@ PSModules.definirTextes("import-csv", {
   etapesAccessibles: "Étapes de l’import",
   source: "Source du fichier",
   chemin: "Chemin local",
+  parcourir: "Parcourir…",
+  choisirFichier: "Choisir un fichier CSV",
   cheminAide: "Le chemin peut être absolu ou relatif au dossier de lancement de PS-SQLITE.",
   fichier: "Téléverser un fichier",
   depot: "Déposer un fichier CSV ici ou le sélectionner.",

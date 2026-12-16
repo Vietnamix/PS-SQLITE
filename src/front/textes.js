@@ -9,6 +9,7 @@ const T = {
   ongletInconnu:"Type d’onglet inconnu.",
   moteur: "Moteur intégré à Windows", ouvrir: "Ouvrir une base", creer: "Nouvelle base",
   creerAction: "Créer la base", ouvrirAction: "Ouvrir", fichier: "Fichier", parcourir: "Parcourir",
+  choisirFichier: "Choisir un fichier", annulerChoix: "Annuler", aucunFichierChoix: "Aucun fichier compatible dans ce dossier.",
   chemin: "Chemin du fichier SQLite", dossier: "Dossier parent", nom: "Nom du nouveau fichier",
   exemple: "MaBase.sqlite", creation: "Crée un fichier vide. Les fichiers existants sont préservés.",
   recents: "Bases récentes", aucunRecent: "Les dernières bases ouvertes apparaîtront ici.",

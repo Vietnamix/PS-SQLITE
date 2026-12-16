@@ -1,7 +1,7 @@
 ﻿BeforeAll { . "$PSScriptRoot\..\Contexte.ps1" }
 
-Describe 'Actualisation du schéma par J1 et J2' {
-    It "actualise le bon explorateur, conserve l’onglet et écarte les réponses devenues obsolètes" {
+Describe 'Parcours CSV et actualisation du schéma par J1 et J2' {
+    It "choisit et annule dans le navigateur, actualise le bon explorateur et conserve l’onglet" {
         $ressources=[ordered]@{}
         foreach ($route in '/textes.js','/registre.js','/textes/import-csv.js','/textes/jointures.js',
             '/modules/import-csv.js','/modules/jointures.js','/application.js') {

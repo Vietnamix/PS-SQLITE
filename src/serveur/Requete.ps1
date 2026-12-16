@@ -31,14 +31,23 @@ function Get-PsSqliteChemin([string]$Chemin) {
     return $complet
 }
 
-function Get-PsSqliteDossier([string]$Chemin) {
+function Get-PsSqliteDossier([string]$Chemin,[string]$Type = 'bases',[switch]$ParentSiFichier) {
+    $extensions = switch ($Type) {
+        'bases' { '.db','.db3','.sqlite','.sqlite3' }
+        'csv' { '.csv','.tsv','.txt' }
+        default { throw 'Type de fichiers inconnu.' }
+    }
     $racine = Get-PsSqliteChemin $Chemin
     $d = [IO.DirectoryInfo]::new($racine)
+    if ($ParentSiFichier -and $Chemin -notmatch '[\\/]$' -and !$d.Exists -and $d.Parent) {
+        $d = $d.Parent
+        $racine = $d.FullName
+    }
     $liste = [Collections.ArrayList]::new()
     foreach ($f in $d.EnumerateFileSystemInfos()) {
         if ($f.Attributes -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System)) { continue }
         $dossier = $f -is [IO.DirectoryInfo]
-        if ($dossier -or $f.Extension -in '.db','.db3','.sqlite','.sqlite3') {
+        if ($dossier -or $f.Extension -in $extensions) {
             [void]$liste.Add(@{nom=$f.Name; chemin=$f.FullName; dossier=$dossier})
             if ($liste.Count -ge 1000) { break }
         }
@@ -135,7 +144,12 @@ try {
             foreach ($s in $sessions.Values) { [void]$liste.Add($s.Info()) }
             Send-PsSqlite 200 ([PsSqlite.Json]::Texte($liste))
         }
-        'GET /api/dossier' { Send-PsSqlite 200 (Get-PsSqliteDossier $r.QueryString['chemin']) }
+        'GET /api/dossier' {
+            $type = $r.QueryString['type']
+            if ($null -eq $type) { $type = 'bases' }
+            $parentSiFichier = $r.QueryString['parentSiFichier'] -eq '1'
+            Send-PsSqlite 200 (Get-PsSqliteDossier $r.QueryString['chemin'] $type -ParentSiFichier:$parentSiFichier)
+        }
         { $_ -in 'POST /api/ouvrir','POST /api/creer' } {
             $creer = $route -eq '/api/creer'
             if ($null -ne $corps.lectureSeule -and $corps.lectureSeule -isnot [bool]) { throw 'Mode de lecture invalide.' }

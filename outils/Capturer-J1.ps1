@@ -41,6 +41,12 @@ $action=@'
   const champ=await attendre(()=>document.querySelector(assistant+" input[type=text]"));
   if (etape===0) return;
   saisir(champ,__SOURCE__);
+  if (etape===4) {
+    await clic(assistant,"Parcourir…");
+    await attendre(()=>bouton("#choix-fichier[open] .parcours","utf8.csv"),
+      "Le fichier utf8.csv manque dans le navigateur ouvert depuis l’assistant.");
+    return;
+  }
   await clic(assistant,"Suivant");
   await attendre(()=>document.querySelector(assistant+" .import-csv-apercu td"));
   if (etape===1) return;
@@ -102,7 +108,7 @@ $action=@'
   }
 })()
 '@
-$noms=@('fichier','apercu','destination','execution')
+$noms=@('fichier','apercu','destination','execution','parcourir')
 for ($i=0; $i -lt $noms.Count; $i++) {
     $nom=$noms[$i]
     $base=Join-Path $travail "$baseCapture-$nom.sqlite"

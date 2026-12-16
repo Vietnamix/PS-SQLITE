@@ -1,6 +1,6 @@
 ﻿BeforeAll {
     . "$PSScriptRoot\..\Contexte.ps1"
-    $portJ2 = if ($env:PSSQLITE_PORT_TEST -in 8785..8789) { [int]$env:PSSQLITE_PORT_TEST } else { 8785 }
+    $portJ2 = if ($env:PSSQLITE_PORT_TEST -in 8780..8789) { [int]$env:PSSQLITE_PORT_TEST } else { 8785 }
 }
 
 Describe 'Exports complets et vue du concepteur' {

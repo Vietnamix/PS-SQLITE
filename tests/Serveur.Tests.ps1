@@ -78,6 +78,47 @@ Describe 'Gestionnaire du fichier assemblé, transport en mémoire' {
         $liste.parent | Should -Be $TestDrive
     }
 
+    It 'applique les filtres de parcours déclarés pour les bases et les fichiers CSV' {
+        $d=Join-Path $TestDrive 'filtres'
+        $null=[IO.Directory]::CreateDirectory("$d\enfant")
+        $bases=@('a.db','b.db3','c.sqlite','d.sqlite3')
+        $csv=@('a.csv','b.TSV','c.txt')
+        foreach ($nom in ($bases + $csv + 'd.log')) {
+            [IO.File]::WriteAllText((Join-Path $d $nom),'')
+        }
+        foreach ($type in 'bases','csv') {
+            $r=Invoke-PsSqliteSimulation $etat /api/dossier -Parametres @{chemin=$d;type=$type}
+            $r.StatusCode | Should -Be 200
+            $liste=$r.Texte | ConvertFrom-Json
+            $attendus=if ($type -eq 'bases') { $bases } else { $csv }
+            (($liste.entrees.nom | Sort-Object) -join ',') | Should -BeExactly (($attendus + 'enfant' | Sort-Object) -join ',')
+            ($liste.entrees | Where-Object dossier).nom | Should -BeExactly 'enfant'
+        }
+        foreach ($type in '','.csv','csv,bases') {
+            $r=Invoke-PsSqliteSimulation $etat /api/dossier -Parametres @{chemin=$d;type=$type}
+            $r.StatusCode | Should -Be 400
+            ($r.Texte | ConvertFrom-Json).erreur | Should -BeExactly 'Type de fichiers inconnu.'
+        }
+    }
+
+    It "ouvre le dossier d’un chemin de fichier fourni au navigateur" {
+        $d=Join-Path $TestDrive 'fichiers'
+        $null=[IO.Directory]::CreateDirectory("$d\enfant")
+        $etat.Dossier=$d
+        $parametres=@{chemin='enfant\à importer.csv';type='csv';parentSiFichier='1'}
+        $r=Invoke-PsSqliteSimulation $etat /api/dossier -Parametres $parametres
+        $r.StatusCode | Should -Be 200
+        ($r.Texte | ConvertFrom-Json).chemin | Should -BeExactly "$d\enfant"
+        $parametres.chemin='enfant'
+        $r=Invoke-PsSqliteSimulation $etat /api/dossier -Parametres $parametres
+        $r.StatusCode | Should -Be 200
+        ($r.Texte | ConvertFrom-Json).chemin | Should -BeExactly "$d\enfant"
+        $parametres.chemin='absent\fichier.csv'
+        (Invoke-PsSqliteSimulation $etat /api/dossier -Parametres $parametres).StatusCode | Should -Be 400
+        $parametres.chemin='absent\'
+        (Invoke-PsSqliteSimulation $etat /api/dossier -Parametres $parametres).StatusCode | Should -Be 400
+    }
+
     It 'crée, liste, ferme et rouvre une base avec un identifiant SQL cité' {
         $f=Join-Path $TestDrive 'base été.sqlite'
         $s=Invoke-PsSqliteJson $etat /api/creer @{chemin=$f}

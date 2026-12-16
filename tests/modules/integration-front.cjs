@@ -12,6 +12,28 @@ const importee = objet("importée");
 const autre = objet("autre");
 const vue = objet("vue_importée","view");
 const racine = {querySelectorAll:() => []};
+const racineServeur = "D:\\";
+const donnees = {nom:"Données été",chemin:racineServeur+"Données été",dossier:true};
+const archives = {nom:"Archives",chemin:donnees.chemin+"\\Archives",dossier:true};
+const ventes = {nom:"ventes.csv",chemin:donnees.chemin+"\\ventes.csv",dossier:false};
+const notes = {nom:"notes.tsv",chemin:archives.chemin+"\\notes.tsv",dossier:false};
+const dossiers = new Map([
+  [racineServeur,{chemin:racineServeur,parent:null,entrees:[donnees]}],
+  [donnees.chemin,{chemin:donnees.chemin,parent:racineServeur,entrees:[ventes,archives]}],
+  [archives.chemin,{chemin:archives.chemin,parent:donnees.chemin,entrees:[notes]}]
+]);
+const documentFictif = {
+  getElementById:id => id === "choix-fichier" ? dialogue : racine,
+  addEventListener() {}
+};
+const boutonParcourir = {isConnected:true,focus() { documentFictif.activeElement = this; }};
+const entreeFocus = {focus() { documentFictif.activeElement = this; }};
+const dialogue = {
+  open:false,
+  showModal() { this.open = true; documentFictif.activeElement = this; },
+  close() { this.open = false; },
+  querySelector() { return entreeFocus; }
+};
 const appels = [];
 const sondes = [];
 let arbre;
@@ -29,6 +51,14 @@ class Composant {
 function fetchFictif(route, options) {
   appels.push(route);
   const ok = json => ({ok:true,json:async () => json});
+  if (route.startsWith("/api/dossier?")) {
+    const parametres = new URL(route,"http://localhost").searchParams;
+    const chemin = parametres.get("chemin");
+    const dossier = dossiers.get(chemin) ||
+      (parametres.get("parentSiFichier") === "1" && chemin === ventes.chemin && dossiers.get(donnees.chemin));
+    if (parametres.get("type") === "csv" && dossier) return ok(dossier);
+    return {ok:false,json:async () => ({erreur:"Dossier introuvable."})};
+  }
   switch (route) {
     case "/api/sessions": return ok([sessionA,sessionB]);
     case "/api/capacites": return ok({sqlite:"3.43",dossier:"D:\\"});
@@ -50,7 +80,7 @@ function fetchFictif(route, options) {
 }
 
 const bac = vm.createContext({
-  window:{}, document:{getElementById:() => racine,addEventListener() {}}, localStorage:{}, location:{}, Grille:null,
+  window:{}, document:documentFictif, localStorage:{}, location:{}, Grille:null,
   preact:{Component:Composant,h:(tag, props, ...enfants) => ({tag,props,enfants}),render:app => { arbre = app; }},
   htm:{bind:() => () => null}, fetch:fetchFictif,
   setTimeout:fn => sondes.push(fn), sessionA, sessionB, source, importee
@@ -66,6 +96,89 @@ function instancier(module, type, donnees) {
   const contexte = evaluer(`contexteModule(${JSON.stringify(module)})`);
   const {tag, props} = ouvrir({contexte,donnees});
   return new tag(props);
+}
+
+function trouver(noeud, predicat) {
+  if (Array.isArray(noeud)) {
+    for (const enfant of noeud) {
+      const resultat = trouver(enfant,predicat);
+      if (resultat) return resultat;
+    }
+    return;
+  }
+  if (!noeud?.tag) return;
+  return predicat(noeud) ? noeud : trouver(noeud.enfants,predicat);
+}
+
+async function verifierParcours(j1) {
+  const modale = () => trouver(arbre,n => n.tag === "dialog");
+  const entree = fichier => trouver(modale(),n => n.tag === "button" && n.props.title === fichier.chemin);
+  const bouton = (zone, texte) => trouver(zone,n => n.tag === "button" && n.enfants.includes(texte));
+  const champ = () => trouver(j1.pageFichier(),n => n.tag === "input" && n.props.type === "text");
+  const ouvrir = () => {
+    boutonParcourir.focus();
+    return bouton(j1.pageFichier(),"Parcourir…").props.onClick();
+  };
+  const debut = appels.length;
+  champ().props.onInput({currentTarget:{value:ventes.chemin}});
+  const premierChoix = ouvrir();
+  assert.equal(dialogue.open,true);
+  await tour();
+  assert.equal(appels.at(-1),"/api/dossier?chemin="+encodeURIComponent(ventes.chemin)+"&type=csv&parentSiFichier=1");
+  assert.ok(entree(ventes));
+  await entree(archives).props.onClick({currentTarget:dialogue});
+  assert.ok(entree(notes));
+  assert.equal(documentFictif.activeElement,entreeFocus);
+  await trouver(modale(),n => n.props?.title === "Dossier parent").props.onClick({currentTarget:entreeFocus});
+  assert.ok(entree(ventes));
+  await entree(archives).props.onClick({currentTarget:entreeFocus});
+  let entreeInterceptee = false;
+  entree(notes).props.onKeyDown({key:"Enter",preventDefault() { entreeInterceptee = true; }});
+  await premierChoix;
+  assert.equal(entreeInterceptee,true);
+  assert.equal(dialogue.open,false);
+  assert.equal(champ().props.value,notes.chemin);
+  assert.equal(documentFictif.activeElement,boutonParcourir);
+
+  const cheminInvalide = "D:\\Introuvable\\absent.csv";
+  champ().props.onInput({currentTarget:{value:cheminInvalide}});
+  const deuxiemeChoix = ouvrir();
+  await tour();
+  assert.equal(appels.at(-1),"/api/dossier?chemin="+encodeURIComponent(archives.chemin)+"&type=csv");
+  assert.ok(entree(notes));
+  let annulationInterceptee = false;
+  modale().props.onCancel({preventDefault() { annulationInterceptee = true; }});
+  await deuxiemeChoix;
+  assert.equal(annulationInterceptee,true);
+  assert.equal(dialogue.open,false);
+  assert.equal(champ().props.value,cheminInvalide);
+  assert.equal(documentFictif.activeElement,boutonParcourir);
+
+  champ().props.onInput({currentTarget:{value:""}});
+  const troisiemeChoix = ouvrir();
+  await tour();
+  await entree(notes).props.onClick();
+  assert.equal(champ().props.value,"");
+  assert.equal(bouton(modale(),"Ouvrir").props.disabled,false);
+  await entree(notes).props.onDblClick();
+  await troisiemeChoix;
+  assert.equal(champ().props.value,notes.chemin);
+
+  evaluer('derniersDossiers.clear()');
+  champ().props.onInput({currentTarget:{value:cheminInvalide}});
+  const quatriemeChoix = ouvrir();
+  await tour();
+  assert.equal(appels.at(-1),"/api/dossier?chemin="+encodeURIComponent(racineServeur)+"&type=csv");
+  assert.ok(entree(donnees));
+  bouton(modale(),"Annuler").props.onClick();
+  await quatriemeChoix;
+  assert.equal(champ().props.value,cheminInvalide);
+  assert.equal(j1.state.etape,0);
+  assert.equal(j1.state.source,null);
+  assert.ok(appels.slice(debut).every(route => route.startsWith("/api/dossier?")));
+  j1.setState({sourceMode:"fichier"});
+  assert.equal(bouton(j1.pageFichier(),"Parcourir…"),undefined);
+  j1.setState({sourceMode:"chemin"});
 }
 
 async function verifier() {
@@ -115,6 +228,7 @@ async function verifier() {
   evaluer('selection=source; ouvrirDocument("jointures","concepteur",{donnees:{numero:1}},sessionA)');
   const j2 = instancier("jointures","concepteur",{numero:1});
   const j1 = instancier("import-csv","assistant",{});
+  await verifierParcours(j1);
   j1.options = () => ({});
   const debut = nombreLectures();
   etatInitial = "attente";

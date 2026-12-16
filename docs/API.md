@@ -26,7 +26,7 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | Méthode et route | Entrée | Réponse |
 | --- | --- | --- |
 | `GET /api/capacites` | Aucune | Objet des capacités du moteur et de l’hôte |
-| `GET /api/dossier?chemin=…` | Dossier encodé dans l’URL | Objet avec `chemin`, `parent` et `entrees` |
+| `GET /api/dossier?chemin=…&type=…` | Chemin encodé dans l’URL, `type` et `parentSiFichier` facultatifs | Objet avec `chemin`, `parent` et `entrees` |
 | `GET /api/sessions` | Aucune | Tableau des sessions ouvertes |
 | `POST /api/ouvrir` | `{"chemin":"essais/ventes-essai.sqlite","lectureSeule":true}` | Session ouverte sur un fichier existant |
 | `POST /api/creer` | `{"chemin":"nouvelle.sqlite"}` | Session ouverte sur une base vide. Un fichier existant est préservé et provoque une erreur |
@@ -43,7 +43,11 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 
 ### Chemins et sessions
 
-Les chemins relatifs de l’API partent du dossier de lancement. Les chemins locaux absolus sont acceptés. Les URI SQLite sont réservées au constructeur C# de bas niveau. Le navigateur de dossiers retourne au maximum 1 000 entrées contenant `nom`, `chemin` et le booléen `dossier`. Il ignore les entrées masquées et système. Il affiche les dossiers et les fichiers .db, .db3, .sqlite et .sqlite3. La saisie directe permet les autres extensions. À la racine, `parent` vaut `null`.
+Les chemins relatifs de l’API partent du dossier de lancement. Les chemins locaux absolus sont acceptés. Les URI SQLite sont réservées au constructeur C# de bas niveau. Le navigateur de dossiers retourne au maximum 1 000 entrées contenant `nom`, `chemin` et le booléen `dossier`. Il ignore les entrées masquées et système. À la racine, `parent` vaut `null`.
+
+La liste contient les dossiers et les fichiers du type demandé. Le serveur accepte `type=bases` (par défaut) pour `.db`, `.db3`, `.sqlite` et `.sqlite3`, ou `type=csv` pour `.csv`, `.tsv` et `.txt`. Toute autre valeur donne une réponse `400`. La saisie directe reste disponible pour les autres extensions.
+
+Avec `parentSiFichier=1`, un chemin qui ne désigne pas un dossier existant et qui se termine par un nom est interprété comme un chemin de fichier. La réponse liste alors son dossier parent, s’il est accessible, même si le fichier n’existe pas encore. Un chemin de dossier se terminant par une barre oblique ou une barre oblique inverse reste traité comme tel.
 
 Exemple de session avec un identifiant fictif
 

@@ -193,14 +193,25 @@
       });
     }
 
+    async parcourir() {
+      try {
+        const chemin = await this.props.contexte.choisirFichier({type:"csv", titre:t.choisirFichier, chemin:this.state.chemin});
+        if (chemin !== null && !this.ferme) this.setState({chemin, erreur:""});
+      } catch (e) {
+        if (!this.ferme) this.setState({erreur:e.message});
+      }
+    }
+
     pageFichier() {
       const s = this.state;
       return [
         champ(t.source, select(s.sourceMode, sourceMode => this.setState({sourceMode}),
           [["chemin", t.chemin], ["fichier", t.fichier]])),
         s.sourceMode === "chemin" ?
-          champ(t.chemin, [saisie(s.chemin, chemin => this.setState({chemin}), {class:"saisie mono"}),
-            h("small", {class:"champ-aide"}, t.cheminAide)]) :
+          h("div", {class:"champ"}, h("span", {class:"etiquette","aria-hidden":"true"}, t.chemin),
+            h("div", {class:"ligne"}, saisie(s.chemin, chemin => this.setState({chemin}), {class:"saisie mono","aria-label":t.chemin}),
+              bouton(t.parcourir, () => this.parcourir())),
+            h("small", {class:"champ-aide"}, t.cheminAide)) :
           h("div", {class:"import-csv-depot", onDragOver:e => e.preventDefault(), onDrop:e => {
             e.preventDefault();
             if (e.dataTransfer.files.length) this.setState({fichier:e.dataTransfer.files[0]});
