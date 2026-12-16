@@ -7,13 +7,51 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
+// L'admission et la décision d'arrêt partagent le même verrou. Aucun travail
+// HTTP ne peut démarrer entre la vérification des sessions et la réponse.
+public sealed class CycleServeur {
+    readonly object verrou = new object();
+    readonly System.Diagnostics.Stopwatch absence = System.Diagnostics.Stopwatch.StartNew();
+    int demandes;
+    bool arret;
+
+    public bool Entrer() {
+        lock (verrou) {
+            if (arret) return false;
+            demandes++;
+            return true;
+        }
+    }
+
+    public void Sortir() { lock (verrou) demandes--; }
+    public void Presence() { lock (verrou) absence.Restart(); }
+
+    // Sans délai, il s'agit d'une demande explicite. null indique l'accord.
+    public string DemanderArret(ConcurrentDictionary<string,Session> sessions, long? secondes) {
+        lock (verrou) {
+            if (arret) return "Arrêt déjà demandé.";
+            if (secondes.HasValue && (secondes.Value == 0 || absence.Elapsed.TotalSeconds < secondes.Value))
+                return "Délai non atteint.";
+            if (demandes != 0) return "Une demande est en cours. Réessayez après sa fin.";
+            foreach (var s in sessions.Values) {
+                string motif = s.ObstacleArret();
+                if (motif != null) return motif;
+            }
+            arret = true;
+            return null;
+        }
+    }
+}
+
 public sealed partial class Session : IDisposable {
     readonly BlockingCollection<Action<Connexion>> file = new BlockingCollection<Action<Connexion>>();
     readonly Thread thread;
     readonly object verrou = new object();
     readonly object verrouDisposition = new object();
     Connexion courante;
-    bool fermeture, disposee;
+    bool fermeture, disposee, controleWal, transaction;
+    int travaux;
+    public string ErreurWal { get; private set; }
     public readonly string Id = Guid.NewGuid().ToString("N");
     public readonly string Chemin;
     public readonly bool LectureSeule;
@@ -41,6 +79,10 @@ public sealed partial class Session : IDisposable {
                         try { travail(c); }
                         finally { lock (verrou) courante = null; }
                     }
+                    if (controleWal && !c.LectureSeule) {
+                        try { c.ControlerWal(); }
+                        catch (Exception e) { ErreurWal = e.Message; }
+                    }
                 }
             } catch (Exception e) { pret.TrySetException(e); }
         });
@@ -59,12 +101,22 @@ public sealed partial class Session : IDisposable {
         var resultat = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (verrou) {
             if (fermeture) throw new InvalidOperationException("Session fermée.");
+            travaux++;
             file.Add(delegate(Connexion c) {
+                string valeur = null;
+                Exception erreur = null;
                 try {
                     c.VerifierAnnulation();
-                    resultat.SetResult(action(c));
+                    valeur = action(c);
                 }
-                catch (Exception e) { resultat.SetException(e); }
+                catch (Exception e) { erreur = e; }
+                // Inclure les échecs après BEGIN. Seul ce thread consulte SQLite.
+                lock (verrou) {
+                    transaction = c.TransactionOuverte;
+                    travaux--;
+                }
+                if (erreur == null) resultat.SetResult(valeur);
+                else resultat.SetException(erreur);
             });
         }
         return resultat.Task;
@@ -87,10 +139,23 @@ public sealed partial class Session : IDisposable {
     partial void InterrompreRequetes();
     partial void FermerRequetes();
 
-    public void CommencerFermeture() {
+    partial void VerifierRequetes(ref string motif);
+
+    internal string ObstacleArret() {
+        lock (verrou) {
+            if (travaux != 0) return "Une exécution ou un import est en cours.";
+            if (transaction) return "Une transaction est ouverte. Validez-la ou annulez-la avant de quitter.";
+            string motif = null;
+            VerifierRequetes(ref motif);
+            return motif;
+        }
+    }
+
+    public void CommencerFermeture(bool pointDeControle = false) {
         lock (verrou) {
             if (fermeture) return;
             fermeture = true;
+            controleWal = pointDeControle;
             file.CompleteAdding();
             InterrompreRequetes();
             Interrompre();

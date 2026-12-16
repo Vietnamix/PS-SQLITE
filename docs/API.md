@@ -8,7 +8,23 @@ Depuis le dossier du code, ouvrir la base d’essai en lecture seule avec le nav
 .\dist\PS-SQLITE.ps1 -Base .\essais\ventes-essai.sqlite -LectureSeule
 ```
 
-Sans `-Base`, l’application démarre sur l’accueil. `-Base` attend un fichier existant. `-Port` vaut 8780 par défaut. `-NoBrowser` conserve le lien dans la console sans lancer de navigateur. Ctrl+C arrête l’écoute, annule les travaux SQLite en cours, attend les pipelines de requête et ferme les sessions. Une transaction non validée est annulée à la fermeture de sa connexion. Le serveur retire aussi les fichiers téléversés de chaque session.
+Sans `-Base`, l’application démarre sur l’accueil. `-Base` attend un fichier existant. `-NoBrowser` conserve le lien dans la console sans lancer de navigateur.
+
+Sans `-Port`, le script essaie de démarrer l’écoute sur 8780. En cas de conflit, il passe au port suivant, jusqu’à 8789 inclus. Un autre échec, par exemple un refus d’accès, arrête la tentative. Avec `-Port`, seul le port demandé est essayé. Utilisez toujours le lien affiché par la console. L’adresse et le nom du cookie dépendent du port retenu.
+
+Avec `powershell.exe -File` ou `pwsh -File`, le serveur utilise temporairement UTF-8 pour la sortie de la console et rétablit l’encodage initial à la fin, y compris si l’écoute échoue.
+
+## Arrêter le serveur
+
+**Quitter** est disponible même sans base ouverte. La page recueille les [décisions de fermeture](REQUETE.md#transactions-et-fermeture), puis demande l’arrêt de toute l’instance. Les autres pages connectées perdent aussi l’accès. Une transaction ouverte dans une autre page ou sur une connexion de base bloque cet arrêt. Terminez-la depuis la connexion concernée et réessayez.
+
+`-ArretInactivite` fixe le délai en minutes entières depuis le démarrage ou le dernier signal de présence reçu. Il vaut 30 par défaut. La valeur 0 désactive l’arrêt automatique. Chaque page émet un signal au chargement, toutes les 30 secondes, lors des changements de visibilité et à la restauration depuis le cache de navigation. Un navigateur peut espacer les signaux en arrière-plan ou suspendre complètement la page. Choisissez un délai suffisant pour les absences prévues. Un client HTTP qui souhaite conserver l’instance doit aussi envoyer des signaux.
+
+À l’expiration du délai, le serveur attend la fin des demandes, des travaux SQLite et des imports. Une transaction ouverte maintient le serveur en marche sans validation ni annulation automatique. Si le délai reste dépassé après la levée du dernier blocage, le serveur annonce l’arrêt dans la console et termine le script.
+
+Un arrêt accepté interdit les nouveaux travaux. Le serveur clôt la réponse HTTP, demande `PRAGMA wal_checkpoint(TRUNCATE)` pour chaque base ouverte en écriture, libère les connexions et les fichiers téléversés, puis rend le port. Une connexion externe peut empêcher la troncature du journal. Un avertissement le signale dans la console. Le serveur ne change pas le mode de journalisation.
+
+Ctrl+C force l’arrêt. Il interrompt les travaux, débloque les échanges HTTP en cours et attend les pipelines. Le même nettoyage libère les bases et le port. Les transactions encore ouvertes sont annulées.
 
 Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL système `winsqlite3.dll` et le droit d’écouter le préfixe local. Il ne configure aucune réservation d’URL.
 
@@ -25,6 +41,8 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 
 | Méthode et route | Entrée | Réponse |
 | --- | --- | --- |
+| `POST /api/presence` | `{}` | `{}` après remise à zéro du délai commun à toutes les pages |
+| `POST /api/arret` | `{}` | `{}` si l’arrêt est accepté, avant le nettoyage. Un refus laisse le serveur accessible. |
 | `GET /api/capacites` | Aucune | Objet des capacités du moteur et de l’hôte |
 | `GET /api/dossier?chemin=…&type=…` | Chemin encodé dans l’URL, `type` et `parentSiFichier` facultatifs | Objet avec `chemin`, `parent` et `entrees` |
 | `GET /api/sessions` | Aucune | Tableau des sessions ouvertes |
@@ -124,9 +142,10 @@ Les erreurs du gestionnaire contiennent `erreur`, `code` SQLite (0 pour une erre
 | 401 | Cookie absent ou incorrect, jeton invalide ou consommé |
 | 403 | Hôte ou origine refusés, création en lecture seule |
 | 404 | Route ou session absente |
+| 409 | Arrêt refusé en raison d’une transaction ouverte, d’une demande ou d’un travail en cours, ou d’un arrêt déjà accepté |
 | 413 | Taille excessive ou inconnue |
 | 415 | Type de contenu incorrect |
-| 503 | 64 demandes déjà prises en charge. La boucle d’écoute refuse la demande sans corps JSON |
+| 503 | Serveur en cours d’arrêt, ou 64 demandes déjà prises en charge. Dans ce dernier cas la réponse ne contient pas de JSON. |
 
 ## Fenêtres de requête
 

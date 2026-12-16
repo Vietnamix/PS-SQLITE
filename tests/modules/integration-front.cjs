@@ -60,6 +60,7 @@ function fetchFictif(route, options) {
     return {ok:false,json:async () => ({erreur:"Dossier introuvable."})};
   }
   switch (route) {
+    case "/api/presence": return ok({});
     case "/api/sessions": return ok([sessionA,sessionB]);
     case "/api/capacites": return ok({sqlite:"3.43",dossier:"D:\\"});
     case "/api/schema?id=base%20B": return ok([autre]);
@@ -80,7 +81,7 @@ function fetchFictif(route, options) {
 }
 
 const bac = vm.createContext({
-  window:{}, document:documentFictif, localStorage:{}, location:{}, Grille:null,
+  window:{setInterval() {}}, document:documentFictif, localStorage:{}, location:{}, Grille:null,
   preact:{Component:Composant,h:(tag, props, ...enfants) => ({tag,props,enfants}),render:app => { arbre = app; }},
   htm:{bind:() => () => null}, fetch:fetchFictif,
   setTimeout:fn => sondes.push(fn), sessionA, sessionB, source, importee

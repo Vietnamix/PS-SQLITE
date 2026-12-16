@@ -16,6 +16,7 @@ const T = {
   oublier: "Effacer la liste", environnement: "Environnement", options: "Options de compilation",
   fonctions: "Fonctions SQL", modules: "Modules virtuels", ro: "Lecture seule", rw: "Lecture et écriture",
   mode: "Mode d’ouverture", local: "Serveur local", theme: "Changer de thème", fermer: "Fermer la base", quitter:"Quitter",
+  arret:"PS-SQLITE est arrêté. Vous pouvez fermer cet onglet.",
   actualiser: "Actualiser", objets: "Explorateur d’objets", aucune: "Aucune base ouverte",
   aide: "Ouvrez une base ou créez-en une pour afficher ses tables et ses vues.",
   tables: "Tables", vues: "Vues", vide: "Aucune table ni vue dans cette base.",

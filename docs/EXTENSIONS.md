@@ -54,6 +54,12 @@ Le traitement s’exécute dans le runspace de la requête, après les contrôle
 
 Le POST commun `/api/televerser?id=<session>` accepte un corps `application/octet-stream`. Passez l’identifiant retourné à une opération de module, puis ouvrez le flux avec `Session.OuvrirTeleversement(id)`. Fermez le flux dès la fin du traitement, par exemple avec `using` dans une opération planifiée. Le dossier et ses fichiers sont propres à la session. Le serveur les efface à sa fermeture. La [documentation de l’API](API.md) décrit les limites et les statuts.
 
+## Cycle de vie
+
+Les POST JSON `/api/presence` et `/api/arret` sont réservés au socle et passent par les contrôles d’accès communs. Les modules de la page n’ont pas à envoyer de présence. Le démarrage et le paramètre `-ArretInactivite` sont décrits dans [l’API](API.md#arrêter-le-serveur).
+
+Le serveur refuse l’arrêt demandé pendant le traitement d’une route du module. Pour un travail asynchrone qui se poursuit après la réponse, utilisez `Session.Planifier`, comme l’import CSV. Le compteur couvre aussi l’attente dans la file. Le thread propriétaire relève l’état transactionnel à la fin de chaque travail, même après une exception. La vérification inclut les connexions enfants du module de requête. Une fois l’arrêt accepté, les nouvelles demandes de travail sont refusées.
+
 ## Interface
 
 `src/front/textes/<module>.js` appelle `PSModules.definirTextes(id, libelles)`. L’assembleur charge ces textes et l’éventuel `src/front/modules/<module>.css` avant `src/front/modules/<module>.js`. Celui-ci appelle `PSModules.enregistrer(id, definition)`. Chaque définition accepte les clés suivantes.
@@ -106,7 +112,7 @@ Chaque définition d’onglet peut ajouter les fonctions suivantes. Voir `src/fr
 | `etat(donnees)` | Retourne les indicateurs `modifie` et `avertir`, le libellé `transaction` si ouverte, le `statut`, la `duree` en ms et le nombre de `lignes`. |
 | `clavier(evenement,donnees)` | Renvoie vrai si l’onglet actif prend la touche en charge. |
 | `avantFermeture(donnees)` | Peut être asynchrone. Renvoie faux pour conserver tous les documents, vrai pour autoriser la fermeture, ou une fonction à attendre après accord sur tous les documents. Lever une erreur bloque la fermeture. |
-| `liberer(donnees)` | Libère les ressources avant retrait du document. La fermeture attend son résultat. |
+| `liberer(donnees)` | Libère les ressources lors de la fermeture d’un document ou d’une base. La fermeture attend son résultat. À l’arrêt global, le serveur libère lui-même toutes les connexions. |
 | `depart(donnees)` | Dernière tentative de libération sur `pagehide` hors mise en cache. Le navigateur ne garantit pas la livraison. |
 
-Le socle interroge les documents concernés pour une fermeture individuelle, une fermeture de base ou la sortie de l’application. Un départ direct déclenche l’avertissement natif `beforeunload` si au moins un document indique `avertir`. La fermeture dans le serveur doit rester sûre même sans notification de la page.
+Le socle interroge les documents concernés pour une fermeture individuelle, une fermeture de base ou la sortie de l’application. Pour **Quitter**, les fonctions retournées par `avantFermeture` s’exécutent après accord sur tous les documents et avant le POST d’arrêt. Un refus HTTP préserve les documents montés. Les décisions déjà exécutées restent acquises. Un départ direct déclenche l’avertissement natif `beforeunload` si au moins un document indique `avertir`. La fermeture dans le serveur doit rester sûre même sans notification de la page.

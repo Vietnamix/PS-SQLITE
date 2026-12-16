@@ -27,9 +27,10 @@ $declarations = [Collections.Generic.List[string]]::new()
 $declarations.AddRange([string[]]@(
     '[ValidateRange(1,65535)][int]$Port=8780','[string]$Base','[switch]$LectureSeule','[switch]$NoBrowser',
     '[ValidateRange(1,2147483647)][long]$TailleMaxTeleversement=67108864',
-    '[string]$DossierTemporaire','[switch]$MesurerDemarrage'
+    '[string]$DossierTemporaire','[switch]$MesurerDemarrage',
+    '[ValidateRange(0,2147483647)][int]$ArretInactivite=30'
 ))
-$nomsSocle = @('Port','Base','LectureSeule','NoBrowser','TailleMaxTeleversement','DossierTemporaire','MesurerDemarrage')
+$nomsSocle = @('Port','Base','LectureSeule','NoBrowser','TailleMaxTeleversement','DossierTemporaire','MesurerDemarrage','ArretInactivite')
 $modes = [ordered]@{}
 $options = [ordered]@{}
 foreach ($f in (Get-PsSqliteModules "$src\serveur\cli" 'ps1')) {
@@ -151,6 +152,7 @@ $script = @(
     }
     'if ($MesurerDemarrage) { Write-Host "Ressources frontales : $($chrono.ElapsedMilliseconds) ms" }'
     [IO.File]::ReadAllText("$src\serveur\Serveur.ps1")
+    '$portExplicite = $PSBoundParameters.ContainsKey("Port")'
     'Start-PsSqliteServeur'
 )
 $contenu = $script -join [Environment]::NewLine

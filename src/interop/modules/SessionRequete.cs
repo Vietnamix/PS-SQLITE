@@ -35,6 +35,13 @@ public sealed partial class Session {
         onglet.Dispose();
     }
 
+    partial void VerifierRequetes(ref string motif) {
+        foreach (var onglet in requetes.Values) {
+            motif = onglet.ObstacleArret();
+            if (motif != null) return;
+        }
+    }
+
     partial void InterrompreRequetes() {
         foreach (var onglet in requetes.Values) onglet.CommencerFermeture();
     }

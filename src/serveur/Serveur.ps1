@@ -33,6 +33,7 @@ function New-PsSqliteEtat($Port,$LectureSeule,$Dossier,$Fichiers) {
         LectureSeule=[bool]$LectureSeule; Dossier=$Dossier; Fichiers=$Fichiers
         Routes=New-PsSqliteRoutes; RacineTeleversements=$temporaire; TailleMaxTeleversement=$TailleMaxTeleversement
         Arret=[Threading.CancellationTokenSource]::new()
+        Cycle=[PsSqlite.CycleServeur]::new()
         Sessions=[Collections.Concurrent.ConcurrentDictionary[string,PsSqlite.Session]]::new()
         Capacites=[PsSqlite.Connexion]::Capacites($PSVersionTable.PSVersion.ToString(),$LectureSeule,$Dossier)
     }
@@ -41,12 +42,20 @@ function New-PsSqliteEtat($Port,$LectureSeule,$Dossier,$Fichiers) {
 function Close-PsSqliteServeur {
     param($Etat,$Ecoute,$Pool,$Travaux)
     [Threading.Monitor]::Enter($etat)
-    try { $etat.Arret.Cancel() }
+    try {
+        $arretAccepte = $etat.Arret.IsCancellationRequested
+        $etat.Arret.Cancel()
+    }
     finally { [Threading.Monitor]::Exit($etat) }
     try {
-        try { $ecoute.Close() }
-        finally {
-            foreach ($s in $etat.Sessions.Values) { $s.CommencerFermeture() }
+        # En cas d'interruption, débloquer également les lectures HTTP en attente.
+        try {
+            if ($travaux.Count -and !$arretAccepte -and $ecoute) {
+                $ecoute.Close()
+                $ecoute = $null
+            }
+        } finally {
+            foreach ($s in $etat.Sessions.Values) { $s.CommencerFermeture($true) }
             foreach ($t in $travaux) { try { $t.Contexte.Response.Abort() } catch { } }
         }
     } finally {
@@ -60,30 +69,93 @@ function Close-PsSqliteServeur {
         try { $pool.Dispose() }
         finally {
             foreach ($s in $etat.Sessions.Values) {
-                try { $s.Dispose() } catch { $erreurFermeture = $_ }
+                try {
+                    $s.Dispose()
+                    if ($s.ErreurWal) { Write-PsSqliteConsole -Avertissement "Point de contrôle WAL incomplet pour $($s.Chemin). $($s.ErreurWal)" }
+                } catch { $erreurFermeture = $_ }
             }
-            $etat.Arret.Dispose()
+            try { if ($ecoute) { $ecoute.Close() } }
+            finally { $etat.Arret.Dispose() }
             if ($erreurFermeture) { throw $erreurFermeture }
         }
     }
 }
 
+function Open-PsSqliteEcoute($Etat,[bool]$Explicite) {
+    $dernier = if ($Explicite) { $Etat.Port } else { 8789 }
+    for ($numero=$Etat.Port; $numero -le $dernier; $numero++) {
+        $url = "http://localhost:$numero/"
+        $ecoute = [Net.HttpListener]::new()
+        try {
+            $ecoute.Prefixes.Add($url)
+            $ecoute.Start()
+            $Etat.Port = $numero
+            return $ecoute
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            $ecoute.Close()
+            # HTTP.sys peut signaler un préfixe enregistré ou une adresse occupée.
+            $pris = $cause -is [Net.HttpListenerException] -and $cause.NativeErrorCode -in 32,183,10048
+            if ($pris -and $numero -lt $dernier) { continue }
+            $conseil = if ($Explicite) { "Relancez sans -Port ou avec un autre port." }
+                       else { "Essayez un autre port avec -Port." }
+            $detail = if ($pris) {
+                if ($Explicite) { "Le port $numero est déjà utilisé." }
+                else { "Aucun port disponible de $($Etat.Port) à $dernier." }
+            } else { $cause.Message }
+            throw "Écoute impossible sur $url Vérifiez le port et les droits du compte. $detail $conseil"
+        }
+    }
+}
+
 function Start-PsSqliteServeur {
+    param([long]$InactiviteSecondes = 60L * $ArretInactivite)
+    # Conserver les flux PowerShell des scripts appelants et des runspaces.
+    $arguments = [Environment]::GetCommandLineArgs()
+    $i = [Array]::IndexOf([string[]]$arguments.ToLowerInvariant(),'-file')
+    $direct = $Host.Name -eq 'ConsoleHost' -and $i -gt 0 -and $PSCommandPath -and
+        [IO.Path]::GetFullPath($arguments[$i+1]) -eq $PSCommandPath
+    $initial = $null
+    try {
+        if ($direct -and [Console]::OutputEncoding.CodePage -ne 65001) {
+            $initial = [Console]::OutputEncoding
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        }
+        Invoke-PsSqliteServeur $InactiviteSecondes
+    } catch {
+        if (!$direct) { throw }
+        # Afficher le diagnostic avant de rétablir la page de codes.
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 1
+    } finally {
+        if ($initial) { [Console]::OutputEncoding = $initial }
+    }
+}
+
+function Write-PsSqliteConsole([string]$Message,[switch]$Avertissement) {
+    # Write-Host peut garder le flux OEM ouvert au démarrage de l'hôte.
+    if ($Avertissement) {
+        if ($direct) { [Console]::Error.WriteLine("Avertissement. $Message") }
+        else { Write-Warning $Message }
+    } elseif ($direct) { [Console]::WriteLine($Message) }
+    else { Write-Host $Message }
+}
+
+function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
     $dossier = (Get-Location).ProviderPath
     if (![Net.HttpListener]::IsSupported) { throw "HttpListener est indisponible dans cet environnement." }
     $chrono = [Diagnostics.Stopwatch]::StartNew()
     $etat = New-PsSqliteEtat $Port $LectureSeule $dossier $fichiers
-    if ($MesurerDemarrage) { Write-Host "Capacités et routes : $($chrono.ElapsedMilliseconds) ms" }
+    if ($MesurerDemarrage) { Write-PsSqliteConsole "Capacités et routes : $($chrono.ElapsedMilliseconds) ms" }
     $chrono.Restart()
-    $url = "http://localhost:$Port/"
-    $ecoute = [Net.HttpListener]::new()
+    $ecoute = $null
     $pool = [RunspaceFactory]::CreateRunspacePool(2,16)
     $travaux = [Collections.ArrayList]::new()
+    $lien = $null
     $arretPipeline = $true
     try {
-        $ecoute.Prefixes.Add($url)
-        try { $ecoute.Start() }
-        catch { throw "Écoute impossible sur $url Vérifiez le port et les droits du compte. $($_.Exception.Message)" }
+        $ecoute = Open-PsSqliteEcoute $etat $portExplicite
+        $url = "http://localhost:$($etat.Port)/"
         $pool.Open()
         if ($Base) {
             $chemin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Base)
@@ -91,23 +163,30 @@ function Start-PsSqliteServeur {
             $etat.Sessions[$s.Id] = $s
         }
         if ($MesurerDemarrage) {
-            Write-Host "Écoute, pool et ouverture : $($chrono.ElapsedMilliseconds) ms"
-            Write-Host "Initialisation du script : $($tempsInitialisation.ElapsedMilliseconds) ms"
+            Write-PsSqliteConsole "Écoute, pool et ouverture : $($chrono.ElapsedMilliseconds) ms"
+            Write-PsSqliteConsole "Initialisation du script : $($tempsInitialisation.ElapsedMilliseconds) ms"
         }
         $lien = "$($url)?jeton=$($etat.Jeton)"
-        Write-Host "PS-SQLITE | Ctrl+C pour arrêter | $lien"
+        $etat.Cycle.Presence()
+        Write-PsSqliteConsole "PS-SQLITE | Ctrl+C pour arrêter | $lien"
         if (!$NoBrowser) {
-            try { Start-Process -FilePath $lien } catch { Write-Warning "Ouvrez le lien dans votre navigateur." }
+            try { Start-Process -FilePath $lien } catch { Write-PsSqliteConsole -Avertissement "Ouvrez le lien dans votre navigateur." }
         }
         $attente = $null
-        while ($ecoute.IsListening) {
+        while ($ecoute.IsListening -and !$etat.Arret.IsCancellationRequested) {
             for ($i=$travaux.Count-1; $i -ge 0; $i--) {
                 $t = $travaux[$i]
                 if ($t.Fin.IsCompleted) {
                     try { $null = $t.PS.EndInvoke($t.Fin) }
-                    catch { Write-Warning $_.Exception.Message }
+                    catch { Write-PsSqliteConsole -Avertissement $_.Exception.Message }
                     finally { $travaux.RemoveAt($i); $t.PS.Dispose() }
                 }
+            }
+            # Les imports peuvent se poursuivre après la fin du pipeline HTTP.
+            if (!$travaux.Count -and $InactiviteSecondes -gt 0 -and
+                !$etat.Cycle.DemanderArret($etat.Sessions,$InactiviteSecondes)) {
+                Write-PsSqliteConsole "Arrêt automatique après $InactiviteSecondes secondes sans présence."
+                break
             }
             # Rendre régulièrement la main à PowerShell pour traiter Ctrl+C.
             try {
@@ -117,7 +196,7 @@ function Start-PsSqliteServeur {
             } catch {
                 # Une déconnexion pendant la réception peut faire échouer cette attente.
                 if (!$ecoute.IsListening) { break }
-                Write-Warning $_.Exception.GetBaseException().Message
+                Write-PsSqliteConsole -Avertissement $_.Exception.GetBaseException().Message
                 $attente = $null
                 continue
             }
@@ -151,7 +230,10 @@ function Start-PsSqliteServeur {
             # runspace pour transmettre l’arrêt du lot à EndInvoke via une exception.
             $global:ErrorActionPreference = 'Stop'
         }
-        try { Close-PsSqliteServeur $etat $ecoute $pool $travaux }
+        try {
+            Close-PsSqliteServeur $etat $ecoute $pool $travaux
+            if ($lien) { Write-PsSqliteConsole "PS-SQLITE est arrêté." }
+        }
         catch {
             if (!$arretPipeline) { throw }
             # L’arrêt prendrait le dessus sur une exception relancée ici.

@@ -7,6 +7,7 @@ param([ValidateRange(1,65535)][int]$Port=8780,
     [ValidateRange(1,2147483647)][long]$TailleMaxTeleversement=67108864,
     [string]$DossierTemporaire,
     [switch]$MesurerDemarrage,
+    [ValidateRange(0,2147483647)][int]$ArretInactivite=30,
     [switch]$APropos,
     $FormatAPropos,
     [string]$ImportCsv,
@@ -162,6 +163,17 @@ public sealed partial class Connexion : IDisposable {
             GC.KeepAlive(autoriser);
             GC.KeepAlive(progression);
         }
+    }
+
+    internal bool TransactionOuverte { get { return N.sqlite3_get_autocommit(db) == 0; } }
+
+    internal void ControlerWal() {
+        Reprendre();
+        // Seul un arrêt forcé (Ctrl+C) peut encore avoir une transaction.
+        if (TransactionOuverte) AnnulerTransaction();
+        var bilan = Lire("PRAGMA wal_checkpoint(TRUNCATE)");
+        if (bilan.Count != 1 || Convert.ToInt32(bilan[0][0]) != 0)
+            throw new InvalidOperationException("Journal WAL encore utilisé par une autre connexion.");
     }
 
     internal void Reprendre() { annule = false; }
@@ -567,13 +579,51 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
+// L'admission et la décision d'arrêt partagent le même verrou. Aucun travail
+// HTTP ne peut démarrer entre la vérification des sessions et la réponse.
+public sealed class CycleServeur {
+    readonly object verrou = new object();
+    readonly System.Diagnostics.Stopwatch absence = System.Diagnostics.Stopwatch.StartNew();
+    int demandes;
+    bool arret;
+
+    public bool Entrer() {
+        lock (verrou) {
+            if (arret) return false;
+            demandes++;
+            return true;
+        }
+    }
+
+    public void Sortir() { lock (verrou) demandes--; }
+    public void Presence() { lock (verrou) absence.Restart(); }
+
+    // Sans délai, il s'agit d'une demande explicite. null indique l'accord.
+    public string DemanderArret(ConcurrentDictionary<string,Session> sessions, long? secondes) {
+        lock (verrou) {
+            if (arret) return "Arrêt déjà demandé.";
+            if (secondes.HasValue && (secondes.Value == 0 || absence.Elapsed.TotalSeconds < secondes.Value))
+                return "Délai non atteint.";
+            if (demandes != 0) return "Une demande est en cours. Réessayez après sa fin.";
+            foreach (var s in sessions.Values) {
+                string motif = s.ObstacleArret();
+                if (motif != null) return motif;
+            }
+            arret = true;
+            return null;
+        }
+    }
+}
+
 public sealed partial class Session : IDisposable {
     readonly BlockingCollection<Action<Connexion>> file = new BlockingCollection<Action<Connexion>>();
     readonly Thread thread;
     readonly object verrou = new object();
     readonly object verrouDisposition = new object();
     Connexion courante;
-    bool fermeture, disposee;
+    bool fermeture, disposee, controleWal, transaction;
+    int travaux;
+    public string ErreurWal { get; private set; }
     public readonly string Id = Guid.NewGuid().ToString("N");
     public readonly string Chemin;
     public readonly bool LectureSeule;
@@ -601,6 +651,10 @@ public sealed partial class Session : IDisposable {
                         try { travail(c); }
                         finally { lock (verrou) courante = null; }
                     }
+                    if (controleWal && !c.LectureSeule) {
+                        try { c.ControlerWal(); }
+                        catch (Exception e) { ErreurWal = e.Message; }
+                    }
                 }
             } catch (Exception e) { pret.TrySetException(e); }
         });
@@ -619,12 +673,22 @@ public sealed partial class Session : IDisposable {
         var resultat = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (verrou) {
             if (fermeture) throw new InvalidOperationException("Session fermée.");
+            travaux++;
             file.Add(delegate(Connexion c) {
+                string valeur = null;
+                Exception erreur = null;
                 try {
                     c.VerifierAnnulation();
-                    resultat.SetResult(action(c));
+                    valeur = action(c);
                 }
-                catch (Exception e) { resultat.SetException(e); }
+                catch (Exception e) { erreur = e; }
+                // Inclure les échecs après BEGIN. Seul ce thread consulte SQLite.
+                lock (verrou) {
+                    transaction = c.TransactionOuverte;
+                    travaux--;
+                }
+                if (erreur == null) resultat.SetResult(valeur);
+                else resultat.SetException(erreur);
             });
         }
         return resultat.Task;
@@ -647,10 +711,23 @@ public sealed partial class Session : IDisposable {
     partial void InterrompreRequetes();
     partial void FermerRequetes();
 
-    public void CommencerFermeture() {
+    partial void VerifierRequetes(ref string motif);
+
+    internal string ObstacleArret() {
+        lock (verrou) {
+            if (travaux != 0) return "Une exécution ou un import est en cours.";
+            if (transaction) return "Une transaction est ouverte. Validez-la ou annulez-la avant de quitter.";
+            string motif = null;
+            VerifierRequetes(ref motif);
+            return motif;
+        }
+    }
+
+    public void CommencerFermeture(bool pointDeControle = false) {
         lock (verrou) {
             if (fermeture) return;
             fermeture = true;
+            controleWal = pointDeControle;
             file.CompleteAdding();
             InterrompreRequetes();
             Interrompre();
@@ -2451,6 +2528,13 @@ public sealed partial class Session {
         onglet.Dispose();
     }
 
+    partial void VerifierRequetes(ref string motif) {
+        foreach (var onglet in requetes.Values) {
+            motif = onglet.ObstacleArret();
+            if (motif != null) return;
+        }
+    }
+
     partial void InterrompreRequetes() {
         foreach (var onglet in requetes.Values) onglet.CommencerFermeture();
     }
@@ -2750,6 +2834,7 @@ param($Contexte,$Etat)
 $ErrorActionPreference = 'Stop'
 $r = $Contexte.Request
 $rep = $Contexte.Response
+$admise = $arreter = $false
 $chrono = [Diagnostics.Stopwatch]::StartNew()
 
 function Send-PsSqlite {
@@ -2852,6 +2937,11 @@ try {
         return
     }
     $sessions = $Etat.Sessions
+    $cle = "$methode $route"
+    if ($cle -notin 'POST /api/arret','POST /api/presence') {
+        $admise = $Etat.Cycle.Entrer()
+        if (!$admise) { Write-PsSqliteErreur 503 "Serveur en cours d’arrêt."; return }
+    }
     if ($upload) {
         if ($r.ContentType -notmatch '^application/octet-stream(?:\s*;|$)') {
             Write-PsSqliteErreur 415 'Le format application/octet-stream est requis.'
@@ -2880,7 +2970,18 @@ try {
         if ($corps -isnot [PSCustomObject]) { throw 'Objet JSON attendu.' }
     }
 
-    $cle = "$methode $route"
+    if ($cle -eq 'POST /api/presence') {
+        $Etat.Cycle.Presence()
+        Send-PsSqlite 200 '{}'
+        return
+    }
+    if ($cle -eq 'POST /api/arret') {
+        $motif = $Etat.Cycle.DemanderArret($sessions,$null)
+        if ($motif) { Write-PsSqliteErreur 409 $motif; return }
+        $arreter = $true
+        Send-PsSqlite 200 '{}'
+        return
+    }
     if ($Etat.Routes.ContainsKey($cle)) {
         $null = & ([scriptblock]::Create($Etat.Routes[$cle]))
         return
@@ -2956,7 +3057,10 @@ try {
         } else { Write-PsSqliteErreur 400 $e.Message }
     } catch { }
 } finally {
+    if ($admise) { $Etat.Cycle.Sortir() }
     try { $rep.Close() } catch { }
+    # La boucle d'écoute peut maintenant libérer le préfixe HTTP.
+    if ($arreter) { $Etat.Arret.Cancel() }
 }
 '@
 $modulesServeur = [ordered]@{}
@@ -2968,12 +3072,12 @@ $modulesServeur["requete"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase
 $chrono.Restart()
 $fichiers = @{}
 $utf8 = [Text.Encoding]::UTF8
-$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/application.css"] = @{Type="text/css"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
-$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/application.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
@@ -3053,7 +3157,7 @@ $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::De
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/registre.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
-$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAG1WzW4bNxC+G8g7EDo3goveVPTgHxkwqtiO7bpnancks+GSay7XdlMUyLWPkFtPRdRD0Weo3iRP0m9mlivFyEUazpDD4cdvPm4VQ5fNrfnB/PbqwJjGpoeeZpOrm9eTb0ybYt27PJvcvF2c387h6R68yyQO/LPjnrzH/PhE6YZt+Gr2PLmgk7+b1uzl7NV9dM/HtkOCE5idS6YPZJbwmNqGzvjPHz7Sc+tjspn6hFwu1K5rY3BLj1XneyNNGWKYP7eRUy6sOV0sjI+V9WSQdxX7FFw2tq94Gwo5bTdkWrhNRTmT8a7LNNVM7bsTBHDYqx+x76qMzni09HE5mxwvLo+lJFtV1HVa0oJMR+kR1fKW2ADl1aa13dTcbTfJrRy9N96aCkBH1LVDalpO0FzTQ+86PR7gx3xit6mJVwo82z9NxdUnrAKO1LjwtVUaebEw9o/JpWE71N6T8zMzOVIL+ahrbUVwzcXg5TnZRyvB7HLi2KVkQbKhkN3VFTJw+jpWfQOkUddpMRlOSg2ly7D2xJjKSG47igszbJUdILpc/sIzjnRkun6Yxm7dQVecBwAa+tnk9tcWBY+ZcDsSGE7bROYRqn8jBqJ5u1mjfsblZ5ArPnF5itDukOVojHUi4sgF5uDSil/ozCGtFBNOFJUB9zHpGNfUjIWr7p3kPFOLO82mCnyTGq6KvWsadMrZuGrXOiUVw4cze0oce+a71SEHmPzD4jHKvrIYzGxam5nN2oRMgAh6U6GMkkp2Vnb149pRB4YVmHSqFh8Jl48QmCz4NbwwMIy231XOG9AzNa1nkr2xLA9TVQ5F3+7ju3do8+hqmpoFdcXTIREa2oJyposhQ7+2G25O/A5HSVQJOc2E9+m4X9lBXUHqWiYgznlrgn5sPyWYS5nOxSfMNrbF8ez2n5x4H1e5IX/sl15hmK9WaCXhg6gMt1l4dJgfqNEt5vtjJkwrpGeuqMWNyLfjvICgW6xiqMq8s2LzRSBDA7321AnfxQJIKffk+XwpyrGq3CfWrJ4l1KSnPSfaB3gkx4PSPzVptqHJBAAJq9AieDPIn4xZMMASErbYsAYCrCb3208NjTrAlQ8SMHYLtAyKnGaTt2oUtcq9BX6y5mgcMFisCHzS+e690BIlUO6TCt0HrRpucMju6qJskM+9OSpx719TEK+8GHbFNEPNTIRsl4wuAOPRY0+FYBpA0lsxUAYHMb7rdaRbDiXJbBMcTyrNx+8SlzH9ov0Z5+3Gk1x3GKrV5SiXB2OKF4/okMe7dZBC1OD7Y6M4mDwcbTjSeguW1axFahmLqpyQdCVKcI2W6n22Wfjpiza3CQJBL4vFNQOkb83h4aHO0JYaC8FAcnX7iaWORNwnV2n7d9ngHRPLQ7/b5BrrhIir0bnd4N0Ka84vD7W+EUYfCXwqmBr89haXy7qE10l64uK/fwvWNq2l/LEjgmEt7j5/+IsZlVCQxM+hGSnh6LIRTH1ltn+AIdXw/Ca8zyicivLUDn3eKSJ80i8cUg9308VPC+7kWGWltxovhPwFqb8u2xnvt4gqpHeZ5FUfIa+i5215g5PBLD3FDaGvrcmAbUCPR8y2wmyhMj0psQf0OA2qlZxiCszDy7TX82QafD7ZtSSBbKu+36klfMixV4jY4KeaOT18uUxeHfz+/auD/wEM/yKYuQoAAA=="))
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAG1WQW4cNxC8G/AfiD3HCwe5KcjBliVAyNqyLUU5c2e4KyYccszhSIqDAL7mCbnlFFg5BHlD9id+Saq6h7NrwRep2U02mzXV1dukOBRzab4zvz5+ZExn87vRHS1eXzxZfGX6nNrRl6PFxZvV2eUJPMO74IsTB/7Tce1CwP506/IFbfhaem591M3fLFt6mb25Tv7uuR2Q4Bjm4LMZozNreExr42DCpw9/uLs+pGyLGzNy+dj6oU/RrwNOnR2sNGVM8eSuT0y5subFamVCamxwBnk3aczRF2PHhte4WPLu3pkebtO4UpwJfihuqZn6n48RwGNff497N3V1ytU6pPXR4vnq/LmUZJvGDYOWtHJmcPkG1fJKXIDyWtPbYWmudvfZb7x7b4I1DYBOqGuP1LK+oHvr3o1+0OcBfux3dJvW8aTAs/vTNKw+4xRwdJ2PXzqlkQcH03iTfZ6uQ+2j8+HILJ6phXxu6G3j4DoRg8dLtjdWgsWXzNi5ZEGyqZD9p6tkYPo2NWMHpFHXi2oSTpc7l8/jNjhiKiv52klc2GGb4gHR+fon7nimKzOM0za69QY9cRYBaByPFpe/9Ch4zoSvI4HptV0ij1D9SzEQLbv7LeonLj+CXOmW5SlC+0fWpxHr7Bwjr7AHH636hc4MaaXYcKyoTLjPSee4piYWvrn2kvNULXaazQ34JjW8rva+adApp/OpfevUVIQPbw4uM3bHb6tLBkj+6fAcpa8eBjO73hayWZuQBEigt6uUUVLJzcqucT4768B0ApteqMUn4eMjBCYLfh0PRsJox33lvMDdua4PJNlLS3lYqnIo+vYQ34NHmxvfuqVZuaF6BiRCQ1tQzgwpFujX7p7Nib/TU7JrhJxmwXsG9isdbqhIvZUNiDNv66Afu48Z5lq2s/iM3cb2eJ7d/VMy7/GNn/KncR0UhpPNBq0kfBCVYZvFG4/90XV6xcnhmoTphfTkilpsRH4dHwQEvWKTYlP3nVabHwIZOuh1cIPwXSyAlMvoAt+XkzyrKWOmZo2UUJNvD5xoH+CRPRe1f1qn2aYmEwAkrEKL4MUkf7KmYIAlTthi4xYIUE2udx87N+sAK58kYO4WaBkUOR8t3qgxqVXOlAOMIx1BkKpC5+5v9DEUNo0D9fwG6qepKeyTRMyCV0aLTyDXPpsXxJuiQrBO9iNHXymBSglXO2aSu4kEU3bfVnFEDQd7VCXfP3FRvDJ07IZMRZHkUrFrfiCUy9XN6CpHNYCkl2KgDAaxvhp1pVdOJcluEz031f7laGMZy88UhJ9qdx+cMCZO1epxlMvFnOLBHJ7yBL+NUogapACN6iD/GO0Y6YMFUVvKmVrGoiovPN+ImLxFV46h2CIUD1Xe+wyNcQ+LBVMA0tfm6dOnukO7ci4EC8k1HCaWOsgfFEHG1DlPbgaMgD77znrh8mZ27u4x+uKW+WXW65gxOmfwa8O0aJFg8XEpbRhw0lav/vu3Ym3zVsqfmyoayvnw6cNfZBQJLfEzyE7OeLpcBFMH1e53MKSZJnjGiEfhropX6yEVgyLCl37mkHrYkK9+WFEMUlOU3mo8mAUPSP1l5S/4CSC6DPVeZ/lhMEPepMBrecHxZNaeYkPowDYFsE3ocUW2VWYLld2tEntCj2lQreQUU2CehtuBbDjT4ReY3UoSKL+OiCu1hA8ljQoRDU57cnr68bN4/Oi3bx8/+h/Fzhao/AoAAA=="))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/textes.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
@@ -3144,6 +3248,7 @@ function New-PsSqliteEtat($Port,$LectureSeule,$Dossier,$Fichiers) {
         LectureSeule=[bool]$LectureSeule; Dossier=$Dossier; Fichiers=$Fichiers
         Routes=New-PsSqliteRoutes; RacineTeleversements=$temporaire; TailleMaxTeleversement=$TailleMaxTeleversement
         Arret=[Threading.CancellationTokenSource]::new()
+        Cycle=[PsSqlite.CycleServeur]::new()
         Sessions=[Collections.Concurrent.ConcurrentDictionary[string,PsSqlite.Session]]::new()
         Capacites=[PsSqlite.Connexion]::Capacites($PSVersionTable.PSVersion.ToString(),$LectureSeule,$Dossier)
     }
@@ -3152,12 +3257,20 @@ function New-PsSqliteEtat($Port,$LectureSeule,$Dossier,$Fichiers) {
 function Close-PsSqliteServeur {
     param($Etat,$Ecoute,$Pool,$Travaux)
     [Threading.Monitor]::Enter($etat)
-    try { $etat.Arret.Cancel() }
+    try {
+        $arretAccepte = $etat.Arret.IsCancellationRequested
+        $etat.Arret.Cancel()
+    }
     finally { [Threading.Monitor]::Exit($etat) }
     try {
-        try { $ecoute.Close() }
-        finally {
-            foreach ($s in $etat.Sessions.Values) { $s.CommencerFermeture() }
+        # En cas d'interruption, débloquer également les lectures HTTP en attente.
+        try {
+            if ($travaux.Count -and !$arretAccepte -and $ecoute) {
+                $ecoute.Close()
+                $ecoute = $null
+            }
+        } finally {
+            foreach ($s in $etat.Sessions.Values) { $s.CommencerFermeture($true) }
             foreach ($t in $travaux) { try { $t.Contexte.Response.Abort() } catch { } }
         }
     } finally {
@@ -3171,30 +3284,93 @@ function Close-PsSqliteServeur {
         try { $pool.Dispose() }
         finally {
             foreach ($s in $etat.Sessions.Values) {
-                try { $s.Dispose() } catch { $erreurFermeture = $_ }
+                try {
+                    $s.Dispose()
+                    if ($s.ErreurWal) { Write-PsSqliteConsole -Avertissement "Point de contrôle WAL incomplet pour $($s.Chemin). $($s.ErreurWal)" }
+                } catch { $erreurFermeture = $_ }
             }
-            $etat.Arret.Dispose()
+            try { if ($ecoute) { $ecoute.Close() } }
+            finally { $etat.Arret.Dispose() }
             if ($erreurFermeture) { throw $erreurFermeture }
         }
     }
 }
 
+function Open-PsSqliteEcoute($Etat,[bool]$Explicite) {
+    $dernier = if ($Explicite) { $Etat.Port } else { 8789 }
+    for ($numero=$Etat.Port; $numero -le $dernier; $numero++) {
+        $url = "http://localhost:$numero/"
+        $ecoute = [Net.HttpListener]::new()
+        try {
+            $ecoute.Prefixes.Add($url)
+            $ecoute.Start()
+            $Etat.Port = $numero
+            return $ecoute
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            $ecoute.Close()
+            # HTTP.sys peut signaler un préfixe enregistré ou une adresse occupée.
+            $pris = $cause -is [Net.HttpListenerException] -and $cause.NativeErrorCode -in 32,183,10048
+            if ($pris -and $numero -lt $dernier) { continue }
+            $conseil = if ($Explicite) { "Relancez sans -Port ou avec un autre port." }
+                       else { "Essayez un autre port avec -Port." }
+            $detail = if ($pris) {
+                if ($Explicite) { "Le port $numero est déjà utilisé." }
+                else { "Aucun port disponible de $($Etat.Port) à $dernier." }
+            } else { $cause.Message }
+            throw "Écoute impossible sur $url Vérifiez le port et les droits du compte. $detail $conseil"
+        }
+    }
+}
+
 function Start-PsSqliteServeur {
+    param([long]$InactiviteSecondes = 60L * $ArretInactivite)
+    # Conserver les flux PowerShell des scripts appelants et des runspaces.
+    $arguments = [Environment]::GetCommandLineArgs()
+    $i = [Array]::IndexOf([string[]]$arguments.ToLowerInvariant(),'-file')
+    $direct = $Host.Name -eq 'ConsoleHost' -and $i -gt 0 -and $PSCommandPath -and
+        [IO.Path]::GetFullPath($arguments[$i+1]) -eq $PSCommandPath
+    $initial = $null
+    try {
+        if ($direct -and [Console]::OutputEncoding.CodePage -ne 65001) {
+            $initial = [Console]::OutputEncoding
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        }
+        Invoke-PsSqliteServeur $InactiviteSecondes
+    } catch {
+        if (!$direct) { throw }
+        # Afficher le diagnostic avant de rétablir la page de codes.
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 1
+    } finally {
+        if ($initial) { [Console]::OutputEncoding = $initial }
+    }
+}
+
+function Write-PsSqliteConsole([string]$Message,[switch]$Avertissement) {
+    # Write-Host peut garder le flux OEM ouvert au démarrage de l'hôte.
+    if ($Avertissement) {
+        if ($direct) { [Console]::Error.WriteLine("Avertissement. $Message") }
+        else { Write-Warning $Message }
+    } elseif ($direct) { [Console]::WriteLine($Message) }
+    else { Write-Host $Message }
+}
+
+function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
     $dossier = (Get-Location).ProviderPath
     if (![Net.HttpListener]::IsSupported) { throw "HttpListener est indisponible dans cet environnement." }
     $chrono = [Diagnostics.Stopwatch]::StartNew()
     $etat = New-PsSqliteEtat $Port $LectureSeule $dossier $fichiers
-    if ($MesurerDemarrage) { Write-Host "Capacités et routes : $($chrono.ElapsedMilliseconds) ms" }
+    if ($MesurerDemarrage) { Write-PsSqliteConsole "Capacités et routes : $($chrono.ElapsedMilliseconds) ms" }
     $chrono.Restart()
-    $url = "http://localhost:$Port/"
-    $ecoute = [Net.HttpListener]::new()
+    $ecoute = $null
     $pool = [RunspaceFactory]::CreateRunspacePool(2,16)
     $travaux = [Collections.ArrayList]::new()
+    $lien = $null
     $arretPipeline = $true
     try {
-        $ecoute.Prefixes.Add($url)
-        try { $ecoute.Start() }
-        catch { throw "Écoute impossible sur $url Vérifiez le port et les droits du compte. $($_.Exception.Message)" }
+        $ecoute = Open-PsSqliteEcoute $etat $portExplicite
+        $url = "http://localhost:$($etat.Port)/"
         $pool.Open()
         if ($Base) {
             $chemin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Base)
@@ -3202,23 +3378,30 @@ function Start-PsSqliteServeur {
             $etat.Sessions[$s.Id] = $s
         }
         if ($MesurerDemarrage) {
-            Write-Host "Écoute, pool et ouverture : $($chrono.ElapsedMilliseconds) ms"
-            Write-Host "Initialisation du script : $($tempsInitialisation.ElapsedMilliseconds) ms"
+            Write-PsSqliteConsole "Écoute, pool et ouverture : $($chrono.ElapsedMilliseconds) ms"
+            Write-PsSqliteConsole "Initialisation du script : $($tempsInitialisation.ElapsedMilliseconds) ms"
         }
         $lien = "$($url)?jeton=$($etat.Jeton)"
-        Write-Host "PS-SQLITE | Ctrl+C pour arrêter | $lien"
+        $etat.Cycle.Presence()
+        Write-PsSqliteConsole "PS-SQLITE | Ctrl+C pour arrêter | $lien"
         if (!$NoBrowser) {
-            try { Start-Process -FilePath $lien } catch { Write-Warning "Ouvrez le lien dans votre navigateur." }
+            try { Start-Process -FilePath $lien } catch { Write-PsSqliteConsole -Avertissement "Ouvrez le lien dans votre navigateur." }
         }
         $attente = $null
-        while ($ecoute.IsListening) {
+        while ($ecoute.IsListening -and !$etat.Arret.IsCancellationRequested) {
             for ($i=$travaux.Count-1; $i -ge 0; $i--) {
                 $t = $travaux[$i]
                 if ($t.Fin.IsCompleted) {
                     try { $null = $t.PS.EndInvoke($t.Fin) }
-                    catch { Write-Warning $_.Exception.Message }
+                    catch { Write-PsSqliteConsole -Avertissement $_.Exception.Message }
                     finally { $travaux.RemoveAt($i); $t.PS.Dispose() }
                 }
+            }
+            # Les imports peuvent se poursuivre après la fin du pipeline HTTP.
+            if (!$travaux.Count -and $InactiviteSecondes -gt 0 -and
+                !$etat.Cycle.DemanderArret($etat.Sessions,$InactiviteSecondes)) {
+                Write-PsSqliteConsole "Arrêt automatique après $InactiviteSecondes secondes sans présence."
+                break
             }
             # Rendre régulièrement la main à PowerShell pour traiter Ctrl+C.
             try {
@@ -3228,7 +3411,7 @@ function Start-PsSqliteServeur {
             } catch {
                 # Une déconnexion pendant la réception peut faire échouer cette attente.
                 if (!$ecoute.IsListening) { break }
-                Write-Warning $_.Exception.GetBaseException().Message
+                Write-PsSqliteConsole -Avertissement $_.Exception.GetBaseException().Message
                 $attente = $null
                 continue
             }
@@ -3262,7 +3445,10 @@ function Start-PsSqliteServeur {
             # runspace pour transmettre l’arrêt du lot à EndInvoke via une exception.
             $global:ErrorActionPreference = 'Stop'
         }
-        try { Close-PsSqliteServeur $etat $ecoute $pool $travaux }
+        try {
+            Close-PsSqliteServeur $etat $ecoute $pool $travaux
+            if ($lien) { Write-PsSqliteConsole "PS-SQLITE est arrêté." }
+        }
         catch {
             if (!$arretPipeline) { throw }
             # L’arrêt prendrait le dessus sur une exception relancée ici.
@@ -3271,4 +3457,5 @@ function Start-PsSqliteServeur {
     }
 }
 
+$portExplicite = $PSBoundParameters.ContainsKey("Port")
 Start-PsSqliteServeur

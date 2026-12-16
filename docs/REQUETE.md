@@ -33,7 +33,11 @@ La pastille et la barre d’état signalent la transaction. Un autre onglet ne v
 
 La croix de l’onglet, **Fermer la base** et **Quitter** demandent une décision pour chaque transaction ouverte. **Ne pas fermer** ou Échap laisse les onglets ouverts. Les décisions sont recueillies avant leur exécution. Chaque connexion est ensuite traitée séparément. Si une validation échoue, les validations déjà effectuées restent acquises. Une exécution en cours doit se terminer ou être interrompue avant fermeture.
 
-**Quitter** ferme les bases de l’application et revient à l’accueil. Le serveur PowerShell reste en écoute. Pour une fermeture directe de page ou un rechargement, le navigateur contrôle l’avertissement natif et ses boutons. Utilisez **Quitter** pour disposer des trois choix. Si vous confirmez le départ dans le navigateur, la page demande la fermeture des connexions sans validation. Cet envoi peut échouer, notamment si le processus est arrêté brutalement. Fermer la base ou arrêter le serveur libère les connexions restantes et annule les transactions en attente.
+**Fermer la base** laisse le serveur disponible. **Quitter** demande l’arrêt du serveur PowerShell pour toutes les pages. Si une transaction reste ouverte dans une autre connexion, le serveur refuse et les onglets restent accessibles. Terminez la transaction depuis la page ou le client qui l’a ouverte. Si une exécution ou un import est encore en cours, attendez sa fin et réessayez. Après accord, la page affiche « PS-SQLITE est arrêté. Vous pouvez fermer cet onglet. ».
+
+En cas de fermeture directe de la page ou de rechargement, le navigateur contrôle l’avertissement natif et ses boutons. Utilisez **Quitter** pour disposer des trois choix. Si vous confirmez le départ dans le navigateur, la page demande la fermeture de ses connexions sans validation. Cet envoi peut échouer, notamment si le processus est arrêté brutalement.
+
+Sans signal de présence pendant 30 minutes par défaut, le serveur s’arrête dès qu’il n’y a plus de transaction ni de travail en cours. Une transaction restée ouverte empêche cet arrêt, même si sa page a disparu. Ctrl+C force la fermeture et annule les transactions restantes. Consultez les [options d’arrêt du serveur](API.md#arrêter-le-serveur) pour adapter le délai ou le désactiver.
 
 ## Repères techniques
 

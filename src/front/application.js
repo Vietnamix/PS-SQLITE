@@ -69,8 +69,18 @@ function ouvrirDocument(module, type, options, session) {
 function etatDocument(doc) {
   return doc?.definition.etat?.(doc.donnees) || {};
 }
-let fermeture=false;
-async function fermerDocuments(liste) {
+let fermeture=false, arrete=false;
+async function signalerPresence() {
+  if (arrete) return;
+  try { await api("presence",{}); }
+  catch { /* La prochaine échéance réessaiera après une coupure. */ }
+}
+const minuteriePresence=window.setInterval(signalerPresence,30000);
+// En arrière-plan, le navigateur peut retarder ou suspendre les minuteries.
+document.addEventListener("visibilitychange",signalerPresence);
+window.addEventListener?.("pageshow",e=>{ if (e.persisted) signalerPresence(); });
+
+async function fermerDocuments(liste,quitter=false) {
   if (fermeture) return false;
   fermeture=true;
   rendre();
@@ -84,6 +94,16 @@ async function fermerDocuments(liste) {
     }
     // Une annulation sur le dernier document préserve aussi les premiers.
     for (const confirmer of confirmations) await confirmer();
+    if (quitter) {
+      // Préserver les connexions et le texte des documents en cas de refus.
+      await api("arret",{});
+      arrete=true;
+      window.clearInterval(minuteriePresence);
+      documents=[];
+      sessions=[];
+      active=null;
+      return true;
+    }
     for (const d of liste) {
       if (d.definition.liberer) await d.definition.liberer(d.donnees);
       retirerDocument(d.id);
@@ -170,7 +190,7 @@ document.addEventListener("pointerdown",e=>{
 });
 document.addEventListener("keydown",e=>{
   if (e.key==="Escape" && menu) fermerMenu(true);
-  if (e.defaultPrevented || menu || choixFichier || fermeture || document.querySelector?.("dialog[open]")) return;
+  if (arrete || e.defaultPrevented || menu || choixFichier || fermeture || document.querySelector?.("dialog[open]")) return;
   const doc=documents.find(d=>d.id===documentActif);
   if (doc?.definition.clavier?.(e,doc.donnees)) { e.preventDefault(); return; }
   for (const {a,contexte} of actionsModules("barreOutils",{session:active,objet:selection,schema})) {
@@ -290,15 +310,17 @@ async function ouvrir(p, creer=false) {
   if (creer) nouveau="";
   await choisir(s);
 }
-async function fermer(bases=[active]) {
+async function fermer(quitter=false) {
   if (attente || fermeture || ouverture) return;
   attente=true;
   try {
-    if (!await fermerDocuments(documents.filter(d=>bases.includes(d.session)))) return;
-    for (const s of bases) {
-      await api("fermer",{id:s.id});
-      sessions=sessions.filter(base=>base!==s);
+    if (quitter) {
+      await fermerDocuments([...documents],true);
+      return;
     }
+    if (!await fermerDocuments(documents.filter(d=>d.session===active))) return;
+    await api("fermer",{id:active.id});
+    sessions=sessions.filter(base=>base!==active);
   } finally { attente=false; rendre(); }
   await (sessions.length ? choisir(sessions[0]) : accueil());
 }
@@ -448,6 +470,10 @@ function Onglets() {
 }
 
 function rendre() {
+  if (arrete) {
+    render(h("main",{class:"arret",role:"status"},T.arret),racine);
+    return;
+  }
   if (!cap) { racine.textContent=erreur||T.charger; return; }
   const stat=(s,classe="")=>h("span",{class:"etat-segment "+classe,title:s},s);
   const doc=documents.find(d=>d.id===documentActif);
@@ -468,7 +494,7 @@ function rendre() {
         btn("nouvelle-base",T.creer,async()=>{await accueil();document.getElementById("nouveau").focus();},"btn-discret",cap.lectureSeule),
       actionsModules("barreOutils",{session:active,objet:selection,schema}).map(({a,contexte})=>
         btn(a.icone || "grille",a.libelle,()=>a.executer(contexte),"btn-discret",a.desactive?.(contexte))),
-      sessions.length>0 && btn("fermer",T.quitter,()=>fermer([...sessions]),"btn-discret",attente||fermeture)),
+      btn("fermer",T.quitter,()=>fermer(true),"btn-discret",attente||fermeture)),
     h("main",{class:"zone-principale j0"},Explorateur(),div("doc",
       Onglets(),
       h("div",{id:"document-socle",role:"tabpanel","aria-labelledby":"onglet-socle",class:"document-contenu",hidden:documentActif!==null},
@@ -500,6 +526,7 @@ function rendre() {
 }
 
 action(async()=>{
+  signalerPresence();
   [cap,sessions]=await Promise.all([api("capacites"),api("sessions")]);
   ro=cap.lectureSeule;
   if (sessions.length) memoriser([...new Set([...sessions.map(s=>s.chemin),...recents])].slice(0,10));

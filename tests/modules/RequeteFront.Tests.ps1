@@ -63,6 +63,10 @@ const root=new Element("div");
 
 const ecoute={},page={};
 global.window=global;
+const intervalle=global.setInterval, effacer=global.clearInterval;
+let presence,refus=true;
+global.setInterval=(fn,ms)=>ms===30000 ? (presence=fn) : intervalle(fn,ms);
+global.clearInterval=id=>id===presence ? (presence=null) : effacer(id);
 global.addEventListener=(n,f)=>page[n]=f;
 global.innerWidth=1200;
 global.innerHeight=800;
@@ -83,6 +87,13 @@ global.fetch=async (url,opt)=>{
   const ok=r=>({ok:true,json:async()=>r});
   if(url==="/api/capacites")return ok({sqlite:"3.43",dossier:"D:\\",compile_options:[],function_list:[],module_list:[]});
   if(url==="/api/sessions")return ok([base]);
+  if(url==="/api/ouvrir")return ok(base);
+  if(url==="/api/presence" || url==="/api/arret"){
+    assert.equal(opt.method,"POST");
+    assert.deepEqual(p,{});
+    if(url==="/api/arret" && refus)return {ok:false,json:async()=>({erreur:"Transaction dans une autre page."})};
+    return ok({});
+  }
   if(url==="/api/schema?id=base")return ok([objet]);
   if(url.startsWith("/api/dossier?"))return ok({chemin:"D:\\",entrees:[]});
   if(url==="/api/modules/requete/ouvrir")return ok({...base,id:"q"+(++numero)});
@@ -129,6 +140,10 @@ const menu=async (element,texte)=>{
 (async()=>{
   for(const [nom,source] of Object.entries(ressources))vm.runInThisContext(source,{filename:nom});
   await tour();
+  assert.equal(appels.filter(a=>a.url==="/api/presence").length,1);
+  await presence();
+  await ecoute.visibilitychange();
+  assert.equal(appels.filter(a=>a.url==="/api/presence").length,3);
   const premier="Sélectionner les 1 000 premières lignes";
   await menu(root.querySelector(".arbre").querySelectorAll("button")[1],premier);
   assert.equal(appels.at(-1).sql,'SELECT "n""om", "taille"\nFROM "main"."v""ue"\nLIMIT 1000;');
@@ -203,6 +218,27 @@ const menu=async (element,texte)=>{
   assert.ok(appels.some(a=>a.sql==="ROLLBACK" && a.onglet==="q4"));
   assert.equal(appels.at(-1).url.startsWith("/api/dossier?"),true);
   assert.equal(root.querySelectorAll("textarea").length,0);
+  assert.ok(!appels.some(a=>a.url==="/api/arret"));
+  bouton("Quitter");
+  root.querySelector(".accueil").querySelectorAll("button").find(b=>b.textContent.includes("été.sqlite")).click();await tour();
+  await touche("n");
+  saisir(actif().querySelector("textarea"),"BEGIN");await touche("e");
+  await fermer("Quitter","Valider");
+  assert.equal(appels.at(-2).sql,"COMMIT");
+  assert.equal(appels.at(-1).url,"/api/arret");
+  assert.match(root.textContent,/Transaction dans une autre page/);
+  assert.equal(actif().querySelector("textarea").value,"BEGIN");
+  await presence();
+  refus=false;
+  saisir(actif().querySelector("textarea"),"BEGIN");await touche("e");
+  await fermer("Quitter","Annuler");
+  assert.equal(appels.at(-2).sql,"ROLLBACK");
+  assert.equal(appels.at(-1).url,"/api/arret");
+  assert.equal(root.textContent,"PS-SQLITE est arrêté. Vous pouvez fermer cet onglet.");
+  assert.equal(presence,null);
+  await ecoute.visibilitychange();
+  page.pagehide({persisted:false});
+  assert.equal(appels.at(-1).url,"/api/arret");
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '@
         [IO.File]::WriteAllText($fichier,$test,[Text.UTF8Encoding]::new($false))

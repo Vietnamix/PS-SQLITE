@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $r = $Contexte.Request
 $rep = $Contexte.Response
+$admise = $arreter = $false
 $chrono = [Diagnostics.Stopwatch]::StartNew()
 
 function Send-PsSqlite {
@@ -104,6 +105,11 @@ try {
         return
     }
     $sessions = $Etat.Sessions
+    $cle = "$methode $route"
+    if ($cle -notin 'POST /api/arret','POST /api/presence') {
+        $admise = $Etat.Cycle.Entrer()
+        if (!$admise) { Write-PsSqliteErreur 503 "Serveur en cours d’arrêt."; return }
+    }
     if ($upload) {
         if ($r.ContentType -notmatch '^application/octet-stream(?:\s*;|$)') {
             Write-PsSqliteErreur 415 'Le format application/octet-stream est requis.'
@@ -132,7 +138,18 @@ try {
         if ($corps -isnot [PSCustomObject]) { throw 'Objet JSON attendu.' }
     }
 
-    $cle = "$methode $route"
+    if ($cle -eq 'POST /api/presence') {
+        $Etat.Cycle.Presence()
+        Send-PsSqlite 200 '{}'
+        return
+    }
+    if ($cle -eq 'POST /api/arret') {
+        $motif = $Etat.Cycle.DemanderArret($sessions,$null)
+        if ($motif) { Write-PsSqliteErreur 409 $motif; return }
+        $arreter = $true
+        Send-PsSqlite 200 '{}'
+        return
+    }
     if ($Etat.Routes.ContainsKey($cle)) {
         $null = & ([scriptblock]::Create($Etat.Routes[$cle]))
         return
@@ -208,5 +225,8 @@ try {
         } else { Write-PsSqliteErreur 400 $e.Message }
     } catch { }
 } finally {
+    if ($admise) { $Etat.Cycle.Sortir() }
     try { $rep.Close() } catch { }
+    # La boucle d'écoute peut maintenant libérer le préfixe HTTP.
+    if ($arreter) { $Etat.Arret.Cancel() }
 }

@@ -63,6 +63,17 @@ public sealed partial class Connexion : IDisposable {
         }
     }
 
+    internal bool TransactionOuverte { get { return N.sqlite3_get_autocommit(db) == 0; } }
+
+    internal void ControlerWal() {
+        Reprendre();
+        // Seul un arrêt forcé (Ctrl+C) peut encore avoir une transaction.
+        if (TransactionOuverte) AnnulerTransaction();
+        var bilan = Lire("PRAGMA wal_checkpoint(TRUNCATE)");
+        if (bilan.Count != 1 || Convert.ToInt32(bilan[0][0]) != 0)
+            throw new InvalidOperationException("Journal WAL encore utilisé par une autre connexion.");
+    }
+
     internal void Reprendre() { annule = false; }
     public void Interrompre() {
         lock (verrou) {
