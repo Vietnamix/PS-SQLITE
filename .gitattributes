@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.sqlite binary
+src/front/vendor/* -text
+src/front/ps-sqlite.css -text
+src/front/icones.js -text

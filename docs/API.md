@@ -1,0 +1,115 @@
+# API locale de PS-SQLITE J0
+
+## Démarrer
+
+Depuis le dossier du code, ouvrir la base d’essai en lecture seule avec le navigateur par défaut.
+
+```powershell
+.\dist\PS-SQLITE.ps1 -Base .\essais\ventes-essai.sqlite -LectureSeule
+```
+
+Sans `-Base`, l’application démarre sur l’accueil. `-Base` attend un fichier existant. `-Port` vaut 8780 par défaut. `-NoBrowser` conserve le lien dans la console sans lancer de navigateur. Ctrl+C arrête le serveur et ferme toutes les sessions. Une transaction non validée est annulée à la fermeture de sa connexion.
+
+Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL système `winsqlite3.dll` et le droit d’écouter le préfixe local. Il ne configure aucune réservation d’URL.
+
+## Accès et conventions
+
+- Seul le préfixe `http://localhost:<port>/` est enregistré. Utiliser le lien de la console une seule fois dans le navigateur ou dans un client HTTP. Ne pas le transmettre ni le journaliser.
+- `GET /?jeton=<secret>` échange les 32 octets aléatoires encodés en hexadécimal contre un secret de session distinct. Le serveur envoie `303`, `Location: /` et le cookie `PSQL<port>` avec `Path=/`, `HttpOnly` et `SameSite=Strict`. Le jeton est consommé. Les autres accès, ressources comprises, exigent le cookie. Redémarrer le serveur pour obtenir un nouveau lien si le cookie a été perdu.
+- Le serveur accepte les requêtes de boucle locale. Le gestionnaire contrôle `Host` contre `localhost:<port>` et `127.0.0.1:<port>`. Un en-tête `Origin` présent doit valoir `http://` suivi du même hôte et du même port. HTTP.sys peut refuser un hôte avant le gestionnaire.
+- Les POST attendent un objet JSON en UTF-8, le type `application/json` et une longueur connue de 1 048 576 octets au maximum. Le transfert segmenté des corps de requête est refusé. Les réponses de succès de l’API utilisent le statut 200 et le type `application/json` en UTF-8.
+- Le cookie donne accès aux fichiers du compte qui a lancé le script, y compris en écriture hors lecture seule. La route SQL accepte des lots arbitraires. Réserver ce service à une session locale de confiance.
+- L’identifiant `id` est opaque et valable jusqu’à la fermeture de la session ou du serveur. Tous les clients possédant le même cookie voient les mêmes sessions. Les travaux d’une session s’exécutent en série sur son thread propriétaire.
+
+## Routes
+
+| Méthode et route | Entrée | Réponse |
+| --- | --- | --- |
+| `GET /api/capacites` | Aucune | Objet des capacités du moteur et de l’hôte |
+| `GET /api/dossier?chemin=…` | Dossier encodé dans l’URL | Objet avec `chemin`, `parent` et `entrees` |
+| `GET /api/sessions` | Aucune | Tableau des sessions ouvertes |
+| `POST /api/ouvrir` | `{"chemin":"essais/ventes-essai.sqlite","lectureSeule":true}` | Session ouverte sur un fichier existant |
+| `POST /api/creer` | `{"chemin":"nouvelle.sqlite"}` | Session ouverte sur une base vide. Un fichier existant est préservé et provoque une erreur |
+| `POST /api/fermer` | `{"id":"…"}` | `{}` après interruption et fermeture |
+| `GET /api/schema?id=…` | Identifiant de session | Tableau des tables et vues de `main` |
+| `POST /api/executer` | `id`, `sql`, éventuellement `noms`, `valeurs`, `plafond` | Jeux de lignes et bilan du lot |
+| `POST /api/interrompre` | `{"id":"…"}` | `{"interrompu":true}` si un travail était en cours, sinon `false` dans le même objet |
+
+### Capacités
+
+`sqlite` et `version` donnent la version textuelle et le numéro entier SQLite. `powershell`, `lectureSeule` et `dossier` décrivent le serveur. `compile_options`, `function_list` et `module_list` sont des listes triées de noms distincts relevés au lancement. Un PRAGMA inconnu peut produire une liste vide. `positionErreur` indique si la DLL expose `sqlite3_error_offset`.
+
+### Chemins et sessions
+
+Les chemins relatifs de l’API partent du dossier de lancement. Les chemins locaux absolus sont acceptés. Les URI SQLite sont réservées au constructeur C# de bas niveau. Le navigateur de dossiers retourne au maximum 1 000 entrées contenant `nom`, `chemin` et le booléen `dossier`. Il ignore les entrées masquées et système. Il affiche les dossiers et les fichiers .db, .db3, .sqlite et .sqlite3. La saisie directe permet les autres extensions. À la racine, `parent` vaut `null`.
+
+Exemple de session avec un identifiant fictif
+
+```json
+{"id":"00000000000000000000000000000001","nom":"ventes.sqlite","chemin":"D:\\Données\\ventes.sqlite","lectureSeule":true}
+```
+
+Le mode global `-LectureSeule` prime sur le mode demandé pour la session. Par défaut, l’ouverture demande la lecture et l’écriture. Utiliser le champ `lectureSeule` de la réponse pour connaître le mode effectif. Les clés étrangères sont activées et l’attente sur verrou est de 5 000 ms à l’ouverture. Aucun passage automatique en WAL. L’autorisateur refuse notamment ATTACH, DETACH et les modifications de `query_only`, `trusted_schema` et `writable_schema`.
+
+### Schéma
+
+Chaque objet porte `nom`, `type` (`table` ou `view`), `colonnes`, `cles` et `nombre`. Les noms internes commençant par `sqlite_` sont exclus. Les colonnes générées visibles sont incluses si `table_xinfo` est disponible. Les comptages sont exacts au moment de chaque lecture. Une vue complexe peut prendre du temps. En cas d’erreur sur un objet, `nombre` reste nul et `erreur` contient le diagnostic. Une interruption arrête toute la lecture.
+
+| Tableau | Champs |
+| --- | --- |
+| `colonnes` | `nom`, `type` déclaré, `primaire` (0 ou rang dans la clé à partir de 1), `obligatoire` (indicateur NOT NULL de SQLite, 0 ou 1) |
+| `cles` | `id` de contrainte dans la table, `ordre` à partir de 0, colonne source `de`, `table` cible, colonne cible `vers` (peut être nulle pour une référence implicite à la clé primaire) |
+
+Pour reconstituer une clé étrangère composite, regrouper par table source et par `id`, puis ordonner par `ordre`.
+
+### Exécution et interruption
+
+Exemple de corps POST sur la base d’essai
+
+```json
+{
+  "id": "00000000000000000000000000000001",
+  "sql": "SELECT id, prenom FROM clients WHERE ville = :ville AND id <= ? ORDER BY id",
+  "noms": {":ville": "Toulouse"},
+  "valeurs": [14],
+  "plafond": 1000
+}
+```
+
+Exemple de réponse sur une session neuve, avec une durée illustrative
+
+```json
+{
+  "jeux": [{
+    "colonnes": ["id", "prenom"],
+    "lignes": [[5, "Léa"]],
+    "nombre": 1,
+    "plafondAtteint": false
+  }],
+  "modifications": 0,
+  "dernierId": 0,
+  "dureeMs": 2
+}
+```
+
+- Les clés nommées conservent le préfixe SQLite (`:`, `@`, `$`) et la casse. Les valeurs des `?` sont consommées dans l’ordre du lot. Préférer les `?` simples aux indices explicites. Un paramètre manquant produit une erreur. Les valeurs JSON simples admises sont les chaînes, nombres, booléens et valeurs nulles. La liaison de BLOB en entrée s’utilise en C# avec `byte[]`.
+- Citer les identifiants séparément en doublant les guillemets doubles internes et en entourant le nom de guillemets doubles. Les valeurs sont liées par paramètres. Chaque instruction qui renvoie des colonnes produit un jeu. L’ordre des colonnes et les noms en double sont conservés.
+- Le plafond est un entier de 1 à 100 000 par jeu, avec 1 000 par défaut. Le lecteur s’arrête à la ligne du plafond et finalise l’instruction. `plafondAtteint` vaut donc aussi `true` si la dernière ligne est exactement celle du plafond. Aucun curseur ne reste ouvert pour une page suivante.
+- SQLite lit les entiers en Int64. Hors de l’intervalle exact JavaScript de -9 007 199 254 740 991 à 9 007 199 254 740 991, ils deviennent des chaînes décimales. Les réels finis sont des nombres, les infinis des chaînes, les BLOB des objets `{"base64":"…"}` et les NULL des `null`. La grille affiche les dates UTC stockées.
+- `modifications` et `dernierId` reflètent `sqlite3_changes` et `sqlite3_last_insert_rowid` de la connexion. Un SELECT peut donc conserver les compteurs d’une écriture précédente. `dureeMs` couvre l’exécution et la construction du JSON sur le thread SQLite. La file, le transport et le rendu sont exclus.
+- La réponse est construite en C# pendant la lecture, puis envoyée en un bloc. La limite SQLite de longueur est fixée à 16 Mio et l’écrivain contrôle la taille après chaque valeur de ligne à 32 × 1 024 × 1 024 caractères. Réduire le plafond pour les jeux larges.
+- L’interruption vise le travail en cours. Les travaux en attente reprennent ensuite. Un lot ne crée aucune transaction implicite commune aux instructions. Utiliser explicitement BEGIN, COMMIT et, selon l’état transactionnel, ROLLBACK pour un traitement atomique.
+
+## Erreurs
+
+Les erreurs du gestionnaire contiennent `erreur`, `code` SQLite (0 pour une erreur applicative), `position` et `dureeMs` depuis le début de la requête. La position est un décalage en octets UTF-8 à partir de zéro dans le lot complet. La valeur -1 indique une position inconnue. Convertir ce décalage avant de sélectionner du texte dans un éditeur JavaScript.
+
+| Statut | Interprétation |
+| --- | --- |
+| 400 | Erreur SQL, code 9 pour une interruption, paramètres ou chemin invalides |
+| 401 | Cookie absent ou incorrect, jeton invalide ou consommé |
+| 403 | Hôte ou origine refusés, création en lecture seule |
+| 404 | Route ou session absente |
+| 413 | Taille excessive ou inconnue |
+| 415 | Type de contenu incorrect |
+| 503 | 64 demandes déjà prises en charge. La boucle d’écoute refuse la demande sans corps JSON |

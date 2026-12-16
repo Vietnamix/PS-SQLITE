@@ -1,0 +1,40 @@
+﻿#requires -Version 5.1
+param([switch]$DeuxHotes,[switch]$ExigerHTTP,[ValidateRange(8780,8789)][int]$Port=8788)
+$ErrorActionPreference='Stop'
+$racine=Split-Path $PSScriptRoot
+$avantTemp=$env:TEMP
+$avantTmp=$env:TMP
+$avantPort=$env:PSSQLITE_PORT_TEST
+try {
+    $env:TEMP=$env:TMP=[IO.Directory]::CreateDirectory((Join-Path $racine '.travail')).FullName
+    $env:PSSQLITE_PORT_TEST=$Port
+    if ($DeuxHotes) {
+        $p7=Get-Command pwsh.exe -ErrorAction SilentlyContinue
+        $exe7=if ($p7) { $p7.Source } else { Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe' }
+        $arguments=@('-NoProfile','-NonInteractive','-File',$PSCommandPath,'-Port',$Port)
+        if ($ExigerHTTP) { $arguments+='-ExigerHTTP' }
+        $echecs=@()
+        foreach ($exe in 'powershell.exe',$exe7) {
+            & $exe @arguments
+            if ($LASTEXITCODE) { $echecs+=$exe }
+        }
+        if ($echecs.Count) { throw "Échec des contrôles sous $($echecs -join ', ')." }
+        return
+    }
+    Import-Module Pester -MinimumVersion 5.0
+    Write-Host "PowerShell $($PSVersionTable.PSVersion) | Pester $((Get-Module Pester).Version)"
+    $configuration=New-PesterConfiguration
+    $configuration.Run.Path=$PSScriptRoot
+    $configuration.Run.PassThru=$true
+    $configuration.Output.Verbosity='Detailed'
+    # Aucun contrôle du produit ne nécessite de modifier le registre.
+    $configuration.TestRegistry.Enabled=$false
+    $resultat=Invoke-Pester -Configuration $configuration
+    if ($resultat.Result -ne 'Passed' -or ($ExigerHTTP -and $resultat.SkippedCount)) {
+        throw 'Certains contrôles ont échoué ou une vérification HTTP obligatoire a été omise.'
+    }
+} finally {
+    $env:TEMP=$avantTemp
+    $env:TMP=$avantTmp
+    $env:PSSQLITE_PORT_TEST=$avantPort
+}
