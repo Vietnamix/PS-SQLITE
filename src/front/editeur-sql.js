@@ -51,10 +51,11 @@ const EditeurSQL=(()=>{
   // Pour les courts extraits, conserver la sélection native du texte affiché.
   function extrait(texte,premiere=1) {
     let etat="";
-    return h("div",{class:"sql-extrait sql-couleurs"},texte.split("\n").map((ligne,i)=>{
+    return h("span",{class:"sql-extrait sql-couleurs"},texte.split(/\r\n?|\n/).map((ligne,i)=>{
       const enfants=[];
       etat=analyser(ligne,etat,(classe,texte)=>enfants.push(h("span",{class:"sql-"+classe},texte)));
-      return h("div",null,h("span",{class:"sql-numero","aria-hidden":true},premiere+i),enfants);
+      return h("span",{class:"sql-ligne"},h("span",{class:"sql-numero","aria-hidden":true},premiere+i),
+        h("span",null,enfants));
     }));
   }
   function creerEditeur(initial="",changer=()=>{},options={}) {
@@ -129,20 +130,21 @@ const EditeurSQL=(()=>{
     return {
       texte:()=>texte,definir,selection,
       position:()=>zone.selectionDirection==="backward"?zone.selectionStart:zone.selectionEnd,
-      aller(position) {
+      aller(position,fin=position) {
+        if (!zone) return;
         zone.focus();
-        zone.setSelectionRange(position,position);
+        zone.setSelectionRange(position,fin);
         const ligne=texte.slice(0,position).split("\n").length-1;
         zone.scrollTop=Math.max(0,ligne*parseFloat(getComputedStyle(zone).lineHeight)-zone.clientHeight/2);
         peindre();
         suivre();
       },
-      rendre:lecture=>h("div",{class:"sql-editeur sql-couleurs",style:{"--chiffres":Math.max(3,String(lignes.length).length)}},
+      rendre:(lecture,libelle=options.libelle||"SQL")=>h("div",{class:"sql-editeur sql-couleurs",style:{"--chiffres":Math.max(3,String(lignes.length).length)}},
         h("div",{class:"sql-gouttiere","aria-hidden":true},h("div",{ref:attacherNumeros})),
         h("div",{class:"sql-texte"},
           h("div",{class:"sql-miroir","aria-hidden":true,ref:attacherMiroir}),
           h("textarea",{ref:attacher,class:"req-sql",value:texte,readOnly:!!lecture,
-            wrap:"off",spellcheck:false,"aria-label":options.libelle||"SQL",placeholder:options.aide||"",
+            wrap:"off",spellcheck:false,"aria-label":libelle,placeholder:options.aide||"",
             onInput:e=>{ definir(e.currentTarget.value); changer(); },
             onScroll:peindre,onSelect:suivre,onSelectionChange:suivre,onKeyUp:suivre,onPointerUp:suivre,onKeyDown:tabuler})))
     };

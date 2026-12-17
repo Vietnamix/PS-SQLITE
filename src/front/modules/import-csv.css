@@ -16,7 +16,7 @@
 .import-csv-colonnes th, .import-csv-colonnes td { padding:var(--e-2); border-bottom:1px solid var(--bord-faible); }
 .import-csv-colonnes thead th { position:sticky; top:0; background:var(--fond-entete); z-index:1; }
 .import-csv-colonnes .saisie { width:100%; }
-.import-csv-script { margin:0; padding:var(--e-3); background:var(--fond-panneau); overflow:auto; max-height:220px; border:1px solid var(--bord); border-radius:var(--r-2); }
+.import-csv-script { display:flex; height:min(220px,28vh); min-width:0; overflow:hidden; border:1px solid var(--bord); border-radius:var(--r-2); }
 .import-csv-pied { display:flex; flex-wrap:wrap; gap:var(--e-2); align-items:center; padding:var(--e-3) var(--e-4); border-top:1px solid var(--bord); background:var(--fond-entete); }
 .import-csv progress { width:100%; accent-color:var(--accent); }
 .import-csv-bilan { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:var(--e-2); margin:0; }

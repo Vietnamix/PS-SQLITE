@@ -101,8 +101,9 @@ function rendre({donnees}) {
 ```
 
 - `texte()` lit le texte. `definir(texte)` le remplace sans appeler le rappel de saisie. Les fins de ligne sont normalisées en LF.
-- `selection()` fournit les bornes `debut` incluse et `fin` exclue. `position()` donne le côté actif de la sélection. Après montage, `aller(position)` place le curseur et fait défiler la zone. Les indices sont en unités UTF-16 à partir de zéro.
-- `rendre(true)` conserve la sélection et la copie en lecture seule. Pour un court extrait statique, `EditeurSQL.extrait(texte, premiereLigne)` produit du texte coloré et numéroté à partir de 1 par défaut. Les jetons sont des nœuds texte.
+- `selection()` fournit les bornes `debut` incluse et `fin` exclue. `position()` donne le côté actif de la sélection. Après montage, `aller(position, fin)` fait défiler la zone et sélectionne jusqu’à `fin`. Omettez `fin` pour placer le curseur. Les indices sont en unités UTF-16 à partir de zéro.
+- `rendre(true)` conserve la sélection et la copie en lecture seule, comme pour le SQL généré du concepteur et le script de création CSV. Passez un second argument à `rendre` pour définir le libellé accessible à chaque rendu, par exemple lors du passage en mode texte.
+- `EditeurSQL.extrait(texte, premiereLigne)` produit du texte coloré et numéroté à partir de 1 par défaut. Les jetons sont des nœuds texte. Ce rendu convient aux messages de la fenêtre SQL, aux exemples du sélecteur de jointures et aux instructions du journal d’édition.
 - Pour afficher les résultats progressifs, `contexte.api(route,corps,false,recevoir)` appelle `recevoir(paquet)` pour chaque lot NDJSON et renvoie le bilan final. Conservez le même objet `jeu` et son tableau `lignes`, puis passez `nombre:jeu.lignes.length` à `Grille` en plus de `jeu` pour actualiser la hauteur sans perdre le défilement.
 
 ## Ligne de commande

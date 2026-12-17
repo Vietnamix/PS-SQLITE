@@ -33,8 +33,9 @@
 .sql-texte textarea::selection { color:HighlightText; background:Highlight; }
 .sql-texte textarea::placeholder { color:var(--texte-3); }
 .sql-texte textarea:focus-visible { outline-offset:-2px; }
-.sql-extrait { font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
-.sql-numero { display:inline-block; min-width:5ch; margin-right:1ch; padding-right:1ch; border-right:1px solid var(--bord); }
+.sql-extrait { display:block; font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.sql-ligne { display:grid; grid-template-columns:max-content minmax(0,1fr); }
+.sql-numero { min-width:4ch; margin-right:1ch; padding-right:1ch; border-right:1px solid var(--bord); }
 @media (forced-colors:active) {
   .sql-miroir { display:none; }
   .sql-texte textarea { color:CanvasText; }

@@ -238,6 +238,8 @@
     return {sql:s.slice(fin).replace(/^(?:\r\n|\r|\n)/,""),valeurs:lireParametres(s.slice(enteteSql.length,fin))};
   }
 
+  const plafondValide = n => entier(n) && n <= 100000;
+
   function lireEtat(s, schema) {
     const contenu = JSON.parse(s);
     const m = contenu.modele;
@@ -258,7 +260,7 @@
           !["",...triSQL].includes(r.tri) || !["AND","OR"].includes(r.combinaison) ||
           !texte(r.valeur) || !texte(r.valeur2) || !entier(r.ordre)) ||
         !["visuel","texte"].includes(contenu.mode) || !texte(contenu.sql) ||
-        !texte(contenu.parametres) || !entier(contenu.plafond) || contenu.plafond > 100000 ||
+        !texte(contenu.parametres) || (contenu.plafond !== null && !plafondValide(contenu.plafond)) ||
         ![";",",","\t","|"].includes(contenu.separateur) || typeof contenu.bom !== "boolean" ||
         !["utf8","utf16le"].includes(contenu.encodage ?? "utf8"))
       throw Error(t.fichierInvalide);
@@ -303,6 +305,7 @@
     const vide = texte => h("p",{class:"j2-vide"},texte);
     const valeurTexte = v => v === null ? "" : typeof v === "object" ? (v.base64 ?? JSON.stringify(v)) : String(v);
     const colonneLibelle = (a, nom) => a.alias + "." + nom;
+    const routeApercu = "modules/jointures/apercu";
     let prochainOnglet = 0, capPromise;
 
     async function demander(route, corps, sql = "") {
@@ -318,14 +321,18 @@
         if (Number.isInteger(json.position) && json.position >= 0 && sql) {
           const octets = new TextEncoder().encode(sql);
           const prefixe = new TextDecoder().decode(octets.subarray(0,json.position));
-          const lignes = prefixe.split(/\r\n|\r|\n/);
           erreur.index = prefixe.length;
-          erreur.message += " (" + t.position + " " + lignes.length + ", " + t.positionColonne +
-            " " + ([...lignes.at(-1)].length + 1) + ")";
+          erreur.message = messagePosition(erreur.message,prefixe);
         }
         throw erreur;
       }
       return json;
+    }
+
+    function messagePosition(message,prefixe) {
+      const lignes = prefixe.split(/\r\n?|\n/);
+      return message + " (" + t.position + " " + lignes.length + ", " + t.positionColonne +
+        " " + ([...lignes.at(-1)].length + 1) + ")";
     }
 
     function fichier(nom, contenu, type) {
@@ -362,13 +369,15 @@
         const schema = props.contexte.schema;
         const modele = ajouterTable(nouveauModele(),props.donnees?.nom,schema);
         this.numero = props.donnees.numero;
+        this.editeur = creerEditeur("",() => this.setState({sql:this.editeur.texte()}));
         this.state = {selection:null,comptage:null,bilan:null,tailles:[42,19,17,22],taillesTexte:[50,50],
-          schema,modele,capacites:null,mode:"visuel",sql:"",parametres:"[]",plafond:1000,
+          schema,modele,capacites:null,mode:"visuel",sql:"",parametres:"[]",plafond:"",
           separateur:";",bom:true,encodage:"utf8",datesLocales:true,choixTable:"",lien:null,nomVue:null,erreur:"",info:"",
           resultats:null,jeu:0,tri:-1,sens:1,filtre:"",champFiltre:-1,occupe:false,sortie:"resultats"};
       }
 
       componentDidMount() {
+        this.props.donnees.concepteur = this;
         document.addEventListener("keydown",this.clavier);
         capPromise ||= demander("modules/jointures/capacites").catch(e => { capPromise = null; throw e; });
         capPromise.then(capacites => this.setState({capacites})).catch(e => {
@@ -391,6 +400,7 @@
       componentWillUnmount() {
         document.removeEventListener("keydown",this.clavier);
         this.arreterComptage();
+        delete this.props.donnees.concepteur;
       }
 
       clavier = e => {
@@ -406,9 +416,10 @@
 
       signaler = e => {
         this.setState({erreur:e.message,info:"",sortie:"messages"});
-        if (Number.isInteger(e.index) && this.editeur) {
-          this.editeur.focus();
-          this.editeur.setSelectionRange(e.index,e.index + 1);
+        if (Number.isInteger(e.index)) {
+          const sql = this.state.mode === "texte" ? this.state.sql : this.editeur.texte();
+          const index = sql.slice(0,e.index).replace(/\r\n?/g,"\n").length;
+          this.editeur.aller(index,index + 1);
         }
       };
 
@@ -580,15 +591,56 @@
       }
 
       executer = () => this.agir(async () => {
-        const {sql,valeurs} = this.requete(), plafond = Number(this.state.plafond);
+        const {sql,valeurs} = this.requete(), plafond = this.plafond();
         if (!sql.trim()) return;
-        if (!entier(plafond) || plafond > 100000) throw Error(t.plafondInvalide);
-        this.setState({resultats:null,sortie:"resultats"});
-        const id = this.props.contexte.session.id;
-        const route = this.state.mode === "texte" ? "modules/jointures/apercu" : "executer";
-        const resultats = await demander(route,{id,sql,valeurs,plafond},sql);
-        this.setState({resultats,sortie:"resultats",jeu:0,tri:-1,sens:1,filtre:"",champFiltre:-1});
+        this.setState({resultats:null,sortie:"resultats",jeu:0,tri:-1,sens:1,filtre:"",champFiltre:-1});
+        const {api,session:{id}} = this.props.contexte;
+        const jeton = crypto.randomUUID(), jeux = [];
+        let finir, rappel;
+        const fin = new Promise(ok => finir = ok);
+        const execution = this.execution = {id,jeton,fin};
+        const publier = () => this.setState({resultats:{jeux:jeux.map(j => ({...j}))}});
+        try {
+          const bilan = await api(routeApercu,{id,jeton,sql,valeurs,plafond,flux:true},false,paquet => {
+            LectureSQL.ajouter(jeux,paquet);
+            rappel ??= setTimeout(() => { rappel = null; publier(); },80);
+          });
+          this.setState({resultats:LectureSQL.terminer(jeux,bilan)});
+          const diagnostic = bilan.messages.find(m => m.erreur);
+          if (diagnostic) {
+            const {position,code} = diagnostic;
+            const e = Error(position < 0 ? diagnostic.erreur : messagePosition(diagnostic.erreur,sql.slice(0,position)));
+            if (position >= 0 && this.editeur.texte() === sql.replace(/\r\n?/g,"\n")) e.index = position;
+            if (code === 9 && jeux.length) this.setState({erreur:e.message});
+            else this.signaler(e);
+          }
+        } catch (e) {
+          if (jeux.length) { jeux.at(-1).partiel = true; publier(); }
+          throw e;
+        } finally {
+          clearTimeout(rappel);
+          this.execution = null;
+          finir();
+        }
       },true);
+
+      arreter = async () => {
+        const execution = this.execution;
+        if (!execution) return;
+        const {id,jeton,fin} = execution;
+        const {api} = this.props.contexte;
+        execution.arret ??= LectureSQL.interrompre(() => this.execution === execution,
+          () => api(routeApercu,{id,jeton,arreter:true}),fin);
+        try { await execution.arret; }
+        catch (e) { execution.arret = null; throw e; }
+      };
+
+      plafond() {
+        if (this.state.plafond === "") return null;
+        const plafond = Number(this.state.plafond);
+        if (!plafondValide(plafond)) throw Error(t.plafondInvalide);
+        return plafond;
+      }
 
       exporter = () => this.agir(async () => {
         const {sql,valeurs} = this.requete(), {separateur,bom,encodage} = this.state;
@@ -622,8 +674,7 @@
 
       enregistrerEtat = () => this.agir(() => {
         const {modele,mode,sql,parametres,separateur,bom,encodage} = this.state;
-        const plafond = Number(this.state.plafond);
-        if (!entier(plafond) || plafond > 100000) throw Error(t.plafondInvalide);
+        const plafond = this.plafond();
         const contenu = {format:"PS-SQLITE-J2",version:1,modele,mode,sql,parametres,plafond,separateur,bom,encodage};
         fichier("requete.j2.json",JSON.stringify(contenu,null,2),"application/json;charset=utf-8");
       });
@@ -639,7 +690,7 @@
             let etat;
             try { etat = lireEtat(contenu,this.state.schema); } catch { throw Error(t.fichierInvalide); }
             const {modele,mode,sql,parametres,plafond,separateur,bom,encodage = "utf8"} = etat;
-            this.setState({...reste,modele,mode,sql,parametres,plafond,separateur,bom,encodage});
+            this.setState({...reste,modele,mode,sql,parametres,plafond:plafond ?? "",separateur,bom,encodage});
           } else {
             const {sql,valeurs} = lireFichierSql(contenu);
             this.setState({...reste,modele:nouveauModele(),mode:"texte",sql,parametres:JSON.stringify(valeurs)});
@@ -651,7 +702,7 @@
         if (this.state.mode === "visuel") {
           let requete;
           try { requete = this.visuel(); } catch { requete = {sql:"",valeurs:[]}; }
-          this.setState({mode:"texte",sql:requete.sql,parametres:JSON.stringify(requete.valeurs)});
+          this.setState({mode:"texte",sql:requete.sql,parametres:JSON.stringify(requete.valeurs)},() => this.editeur.aller(0));
           return;
         }
         let identique = false;
@@ -814,12 +865,12 @@
         const complet = l.paires.every(p => p.gauche && p.droite);
         const raison = type => disponible(type,capacites) ? "" : capacites?.erreur || (capacites ? t.indisponible : t.capacites);
         const choix = type => {
-          let sql = t.completer;
+          let sql, aide = t.completer;
           if (complet) {
             try {
               const paire = {tables:[g,d],liens:[{...l,type,proposee:false}],criteres:[]};
               sql = generer(paire,schema,{right:true,full:true},true).sql;
-            } catch (e) { sql = e.message; }
+            } catch (e) { aide = e.message; }
           }
           const phrase = t.phrases[type].replace(/\{(g|d)\}/g,(_,cle) => cle === "g" ? gauche : droite);
           return h("label",{key:type,class:"j2-choix" + (l.type === type ? " j2-actif" : "") +
@@ -829,7 +880,7 @@
             venn(type),
             h("span",{class:"j2-description"},titre(nomType(type)),h("span",null,phrase),
               raison(type) ? h("span",{class:"j2-raison"},raison(type)) : null),
-            h("code",{class:"mono"},sql));
+            sql ? h("code",null,EditeurSQL.extrait(sql)) : h("span",{class:"j2-aide-sql"},aide));
         };
         const champs = id => {
           const a = m.tables.find(a => a.id === id);
@@ -911,23 +962,18 @@
       }
 
       rendreSql(sql, probleme) {
-        const {mode,parametres} = this.state;
+        const {mode,parametres,occupe} = this.state;
+        const visuel = mode === "visuel", libelle = visuel ? t.sql : t.texte;
+        const normalise = sql.replace(/\r\n?/g,"\n");
+        if (this.editeur.texte() !== normalise) this.editeur.definir(normalise);
         return h("section",{key:"sql",class:"j2-panneau j2-sql"},
-          bande(titre(mode === "visuel" ? t.sql : t.texte),h("span",{class:"pousse"}),
-            action("modifier",mode === "visuel" ? t.versTexte : t.versVisuel,this.basculer),
+          bande(titre(libelle),h("span",{class:"pousse"}),
+            action("modifier",visuel ? t.versTexte : t.versVisuel,this.basculer,{disabled:occupe}),
             bouton(t.copierSql,() => this.agir(async () => {
               await navigator.clipboard.writeText(sql);
               this.setState({info:t.copie});
             }),{disabled:!sql})),
-          h("textarea",{class:"j2-editeur mono",ref:e => { this.editeur = e; },
-            "aria-label":mode === "visuel" ? t.sql : t.texte,spellcheck:false,value:sql,
-            onInput:e => {
-              if (mode === "visuel") {
-                let valeurs = [];
-                try { valeurs = this.visuel().valeurs; } catch {}
-                this.setState({mode:"texte",sql:e.currentTarget.value,parametres:JSON.stringify(valeurs)});
-              } else this.setState({sql:e.currentTarget.value});
-            }}),
+          this.editeur.rendre(visuel || occupe,libelle),
           probleme ? vide(probleme) : null,
           mode === "texte" ? ligne(lib(t.parametres,saisie(t.parametres,parametres,v => this.setState({parametres:v}),
             {class:"saisie mono j2-parametres"}))) : null);
@@ -989,19 +1035,21 @@
       }
 
       rendreResultats() {
-        const {resultats,jeu:index,tri,sens,filtre,champFiltre,sortie,erreur,occupe,datesLocales} = this.state;
+        const {resultats,jeu:index,tri,sens,filtre,champFiltre,sortie,erreur,datesLocales} = this.state;
         const jeu = resultats?.jeux[index], visible = this.jeuVisible(jeu), presentation = this.presentation(visible);
         const {Grille} = this.props.contexte;
         const colonnes = jeu?.colonnes.map((nom,i) => [String(i),nom]) || [];
         const nombre = n => formatNombre.format(n) + " " + (n === 1 ? t.ligne : t.lignes);
-        const resume = jeu ? nombre(jeu.nombre) + " · " + formatNombre.format(resultats.dureeMs) + " " + t.ms +
-          " · " + (jeu.plafondAtteint ? t.plafondAtteint : t.sousPlafond) : "";
+        const resume = jeu ? [nombre(jeu.nombre),
+          resultats.dureeMs == null ? "" : formatNombre.format(resultats.dureeMs) + " " + t.ms,
+          jeu.partiel ? t.partiel : jeu.plafondAtteint ? t.plafondAtteint : ""].filter(Boolean).join(" · ") : "";
         const onglet = (id,nom) => bouton(nom,() => this.setState({sortie:id}),{
           class:"btn btn-petit " + (sortie === id ? "btn-principal" : "btn-discret"),"aria-pressed":sortie === id
         });
         return h("section",{key:"resultats",class:"j2-panneau j2-resultats"},
           bande(onglet("resultats",t.resultats),onglet("messages",t.messages),
-            h("span",{class:"pousse"}),h("span",{role:"status"},occupe && !jeu ? t.enCours : resume)),
+            h("span",{class:"pousse"}),h("span",{class:"req-execution",role:"status"},
+              this.execution && [h("span",{class:"rotation-sql","aria-hidden":true}),t.enCours],resume)),
           sortie === "messages" ? h("div",{class:"j2-messages",role:"status"},erreur || resume) :
             !jeu ? vide(t.aucunResultat) : [
               bande(
@@ -1031,8 +1079,9 @@
         return h("div",{class:"j2-outils"},
           ligne(action("executer",t.executer,this.executer,{title:t.raccourci,
               "aria-keyshortcuts":"F5",disabled:sansRequete}),
-            action("arreter",t.arreter,() => this.agir(() => demander("interrompre",{id:session.id})),{disabled:!occupe}),
-            lib(t.plafond,saisie(t.plafond,plafond,v => this.setState({plafond:v}),{type:"number",min:1,max:100000,step:1})),
+            action("arreter",t.arreter,() => this.agir(this.arreter),{disabled:!this.execution}),
+            lib(t.plafond,saisie(t.plafond,plafond,v => this.setState({plafond:v}),
+              {type:"number",min:1,max:100000,step:1,placeholder:t.aucunPlafond,disabled:occupe})),
             h("span",{class:"pousse"}),
             h("input",{type:"file",accept:".sql,.json",hidden:true,onChange:this.ouvrirFichier,ref:e => { this.choisirFichier = e; }}),
             bouton(t.ouvrir,() => this.choisirFichier.click(),{disabled:occupe}),
@@ -1117,6 +1166,7 @@
       menuContextuel:[{icone:"requete",libelle:t.contexte,
         visible:c => !!c.session && !c.colonne && ["table","view"].includes(c.objet?.type),executer:ouvrir}],
       onglets:{concepteur:{titre:t.titre,icone:"requete",
+        avantFermeture:async d => { await d.concepteur?.arreter(); return true; },
         rendre:props => h(Concepteur,props)}}
     });
   }

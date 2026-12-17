@@ -101,12 +101,34 @@ Register-PsSqliteRoute POST '/api/modules/jointures/apercu' {
         Write-PsSqliteErreur 404 'Session introuvable.'
         return
     }
+    foreach ($option in 'flux','arreter') {
+        if ($null -ne $corps.$option -and $corps.$option -isnot [bool]) { throw "Option booléenne attendue pour $option." }
+    }
+    $jeton = [guid]::Empty
+    if (($corps.flux -or $corps.arreter) -and
+        ($corps.jeton -isnot [string] -or ![guid]::TryParseExact($corps.jeton,'D',[ref]$jeton))) {
+        throw "Identifiant d’aperçu invalide."
+    }
+    if ($corps.arreter) {
+        Send-PsSqlite 200 ([PsSqlite.Json]::Texte(@{interrompu=$s.ArreterApercuJointures($jeton)}))
+        return
+    }
     if ($corps.sql -isnot [string]) { throw 'Texte SQL attendu.' }
     if ($null -ne $corps.valeurs -and $corps.valeurs -isnot [array]) { throw 'Tableau de valeurs attendu.' }
     $plafond = 1000
     if ($null -ne $corps.plafond) {
         if ($corps.plafond -isnot [int] -and $corps.plafond -isnot [long]) { throw 'Plafond entier attendu.' }
         $plafond = [int]$corps.plafond
+    }
+    if ($corps.flux) {
+        if ($null -eq $corps.plafond) { $plafond = 0 }
+        elseif ($plafond -lt 1 -or $plafond -gt 100000) { throw 'Plafond hors limites.' }
+        $rep.StatusCode = 200
+        $rep.ContentType = 'application/x-ndjson; charset=utf-8'
+        $rep.SendChunked = $true
+        try { $s.DiffuserApercuJointures($jeton,$corps.sql,$corps.valeurs,$plafond,$rep.OutputStream) }
+        catch { $rep.SendChunked = $false; throw }
+        return
     }
     Send-PsSqlite 200 ($s.ApercuJointures($corps.sql,$corps.valeurs,$plafond))
 }

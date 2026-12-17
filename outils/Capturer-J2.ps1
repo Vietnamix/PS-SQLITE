@@ -1,11 +1,12 @@
 ﻿#requires -Version 5.1
 param(
-    [string]$Script="$PSScriptRoot\..\.travail\j4-concepteur\PS-SQLITE.ps1",
+    [string]$Script="$PSScriptRoot\..\dist\PS-SQLITE.ps1",
     [ValidatePattern('^j2-[\p{L}\p{Nd}_-]+$')][string]$Nom='j2-concepteur',
     [switch]$Sombre,
     [string]$Travail="$PSScriptRoot\..\.travail\j4-concepteur"
 )
 $ErrorActionPreference = 'Stop'
+$Script = (Resolve-Path -LiteralPath $Script).ProviderPath
 $travail = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)).FullName
 $action = @"
 (async () => {
@@ -71,8 +72,38 @@ $action = @"
   await attendre(() => j2.querySelector("textarea").value.includes('"lignes_commande"."quantite"'),
     "Le SQL ne contient pas la projection.");
   if (!j2.querySelector("textarea").value.includes("LEFT JOIN")) throw Error("Jointure LEFT absente du SQL.");
+  const sql = j2.querySelector(".j2-sql");
+  await attendre(() => sql.querySelector("textarea").readOnly &&
+    sql.querySelector(".sql-mot")?.textContent === "SELECT" &&
+    sql.querySelector(".sql-gouttiere")?.textContent.startsWith("1\n2"),"SQL généré coloré et numéroté absent.");
   document.dispatchEvent(new KeyboardEvent("keydown",{key:"F5",bubbles:true,cancelable:true}));
   await attendre(() => j2.querySelector(".grille tbody td.num"),"Aucun résultat après F5.");
+  if (__MODE_TEXTE__) {
+    cliquer(j2,"Modifier le SQL");
+    const editeur = await attendre(() => {
+      const champ = sql.querySelector("textarea");
+      return !champ.readOnly && champ.getAttribute("aria-label") === "Mode texte" && champ;
+    },"Mode texte absent.");
+    const saisir = suite => {
+      editeur.value = "WITH RECURSIVE n(i) AS (\n  SELECT 1 UNION ALL SELECT i+1 FROM n" + suite;
+      editeur.dispatchEvent(new Event("input",{bubbles:true}));
+    };
+    saisir("\n)\nSELECT sum(i) FROM n;");
+    await attendre(() => !trouver(j2,"Exécuter").disabled,"Exécution indisponible.");
+    cliquer(j2,"Exécuter");
+    await attendre(() => j2.querySelector(".j2-resultats .rotation-sql") && !trouver(j2,"Arrêter").disabled,
+      "Indicateur d’exécution absent.");
+    cliquer(j2,"Arrêter");
+    await attendre(() => j2.querySelector(".j2-messages")?.textContent.includes("Requête interrompue."),
+      "Arrêt du mode texte sans confirmation.");
+    saisir(" WHERE i < 2503\n)\nSELECT i FROM n;");
+    await attendre(() => !trouver(j2,"Exécuter").disabled,"Nouvelle exécution indisponible.");
+    cliquer(j2,"Exécuter");
+    await attendre(() => trouver(j2,"Arrêter").disabled &&
+      /2\s?503 lignes/.test(j2.querySelector(".j2-resultats [role=status]")?.textContent),
+      "Total de 2 503 lignes absent.");
+    return;
+  }
 
   commandes.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}));
   cliquer(document.querySelector("#menu-modules"),"Ouvrir dans le concepteur de requête");
@@ -96,6 +127,8 @@ $action = @"
     cliquer(j2,"Modifier");
     const dialogue = await attendre(() => j2.querySelector(".j2-edition-lien[open]"),"Sélecteur fermé.");
     if (dialogue.querySelectorAll(".j2-venn").length !== 7) throw Error("Diagrammes incomplets.");
+    if (dialogue.querySelectorAll(".j2-choix .sql-mot").length < 7 ||
+        dialogue.querySelectorAll(".j2-choix .sql-numero").length < 7) throw Error("Exemples SQL incomplets.");
     cliquer(dialogue,"Compter");
     await attendre(() => dialogue.querySelectorAll(".j2-bilan strong").length === 3,"Comptage absent.");
   }
@@ -104,9 +137,10 @@ $action = @"
 "@
 $actionFichier = Join-Path $travail ('j2-action-'+[guid]::NewGuid().ToString('N')+'.js')
 try {
-    foreach ($selecteur in $false,$true) {
-        $vue = if ($selecteur) { "$Nom-selecteur" } else { $Nom }
-        $code = $action.Replace('__SELECTEUR__',$selecteur.ToString().ToLowerInvariant())
+    foreach ($suffixe in '', '-selecteur', '-texte') {
+        $vue = "$Nom$suffixe"
+        $code = $action.Replace('__SELECTEUR__',($suffixe -eq '-selecteur').ToString().ToLowerInvariant()).
+            Replace('__MODE_TEXTE__',($suffixe -eq '-texte').ToString().ToLowerInvariant())
         [IO.File]::WriteAllText($actionFichier,$code,[Text.UTF8Encoding]::new($false))
         $options = @{Port=8787;PortEdge=8788;Script=$Script;Travail=$travail;Nom=$vue;FichierAction=$actionFichier}
         & "$PSScriptRoot\Capturer.ps1" @options

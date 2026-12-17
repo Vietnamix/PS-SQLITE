@@ -22,6 +22,7 @@
   class AssistantCsv extends Component {
     constructor(props) {
       super(props);
+      this.script = creerEditeur("",undefined,{libelle:t.script});
       this.state = this.initialiser();
     }
 
@@ -275,6 +276,7 @@
 
     pageDestination() {
       const s = this.state;
+      if (s.plan?.creation && this.script.texte() !== s.plan.creation) this.script.definir(s.plan.creation);
       const creer = s.mode === "Creer";
       const strictDispo = this.props.contexte.capacites.version >= 3037000;
       const cles = [["", t.aucuneCle], ["id", t.cleId], ...s.noms.map((n, i) => [String(i + 1), n || s.apercu.noms[i]])];
@@ -300,7 +302,7 @@
           v => this.setState({confirmerRemplacement:v})),
         s.plan?.alertes.length > 0 && alerte(h("ul", null, s.plan.alertes.map((a, i) => h("li", {key:i}, a)))),
         s.plan?.creation && h("div", {class:"champ"}, h("span", {class:"etiquette"}, t.script),
-          h("pre", {class:"import-csv-script mono", tabIndex:0}, s.plan.creation))
+          h("div",{class:"import-csv-script"},this.script.rendre(true)))
       ];
     }
 

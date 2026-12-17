@@ -3,7 +3,7 @@
 Describe 'Grille éditable dans un DOM simulé' {
     It 'exerce le menu, le clavier, les erreurs, le rechargement et la sélection sans changer la lecture' {
         $ressources = [ordered]@{}
-        foreach ($route in '/textes.js','/grille.js','/registre.js','/textes/edition-donnees.js','/modules/edition-donnees.js') {
+        foreach ($route in '/textes.js','/grille.js','/registre.js','/editeur-sql.js','/textes/edition-donnees.js','/modules/edition-donnees.js') {
             $ressources[$route] = $fichiers[$route].Texte
         }
         $json = Join-Path $TestDrive 'edition.json'
@@ -88,7 +88,8 @@ async function verifier() {
     if (requete.action==="recharger") return {ligne:["i1","srelue","n","n"]};
     if (requete.action==="supprimer") return {};
     if (requete.action==="ajouter") return {ligne:["i3",requete.saisies[0],"sdéfaut","n"]};
-    return {ligne:["i1",...requete.saisies.map((v,k)=>v==="-" ? requete.origine[k+1] : v)]};
+    return {ligne:["i1",...requete.saisies.map((v,k)=>v==="-" ? requete.origine[k+1] : v)],
+      journal:[{sql:'UPDATE "été"\nSET "note" = ?',valeurs:["été"]}]};
   }};
   const onglet = definition.onglets.table.rendre({contexte,donnees:options.donnees});
   const doc = new onglet.tag(onglet.props);
@@ -122,6 +123,11 @@ async function verifier() {
   await tour();
   assert.deepEqual(Array.from(appels[1].saisies),["sété","n","-"]);
   assert.equal(appels[1].origine[1],"sun");
+  const descendants = n => !n?.enfants ? [] : n.enfants.flat(Infinity).flatMap(e => [e,...descendants(e)]);
+  const journal = descendants(doc.render()).find(n => n?.props?.class === "ed-journal");
+  const elements = descendants(journal);
+  assert.deepEqual(elements.filter(n => n?.props?.class === "sql-numero").map(n => n.enfants[0]),[1,2]);
+  assert.deepEqual(elements.filter(n => n?.props?.class === "sql-mot").map(n => n.enfants[0]),["UPDATE","SET"]);
   cellule(0,2).ondblclick({});
   touche("F2");
   assert.equal(document.activeElement,zone);

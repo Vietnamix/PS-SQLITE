@@ -1,11 +1,12 @@
 ﻿#requires -Version 5.1
 param(
-    [string]$Script="$PSScriptRoot\..\.travail\j3-edition\PS-SQLITE.ps1",
+    [string]$Script="$PSScriptRoot\..\dist\PS-SQLITE.ps1",
     [ValidateRange(8785,8789)][int]$Port=8786,
-    [ValidateRange(8785,8789)][int]$PortEdge=8787
+    [ValidateRange(8785,8789)][int]$PortEdge=8787,
+    [string]$Travail="$PSScriptRoot\..\.travail\j3-edition"
 )
 $ErrorActionPreference='Stop'
-$travail=[IO.Directory]::CreateDirectory([IO.Path]::GetFullPath("$PSScriptRoot\..\.travail\j3-edition")).FullName
+$travail=[IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)).FullName
 $scriptLivre=(Resolve-Path -LiteralPath $Script).ProviderPath
 # Hote-J0 ouvre en lecture seule toute base fournie au démarrage.
 # Partir de l’accueil et ouvrir une copie temporaire par le formulaire.
@@ -77,7 +78,11 @@ $attendre=@'
 (() => {
   const erreur=document.documentElement.dataset.erreurCaptureEdition;
   if (erreur) throw Error(erreur);
-  if (!document.querySelector(".edition-donnees .ed-journal")?.open) throw Error("Journal SQL fermé.");
+  const journal=document.querySelector(".edition-donnees .ed-journal");
+  if (!journal?.open) throw Error("Journal SQL fermé.");
+  const modification=[...journal.querySelectorAll(".sql-extrait")].find(extrait =>
+    [...extrait.querySelectorAll(".sql-mot")].some(mot=>mot.textContent==="UPDATE"));
+  if (modification?.querySelector(".sql-numero")?.textContent!=="1") throw Error("Journal SQL coloré et numéroté absent.");
   const champ=document.querySelector('.edition-donnees textarea[aria-label="nom"]');
   if (!champ || champ!==document.activeElement || champ.closest("tr").cells[0].textContent!=="2")
     throw Error("Le champ nom de la deuxième ligne n’est plus actif après le rendu.");

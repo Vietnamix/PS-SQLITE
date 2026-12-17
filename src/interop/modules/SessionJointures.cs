@@ -81,6 +81,21 @@ public sealed partial class Session {
         }).GetAwaiter().GetResult();
     }
 
+    readonly Dictionary<Guid,Action> apercusJointures = new Dictionary<Guid,Action>();
+
+    public void DiffuserApercuJointures(Guid jeton, string sql, object[] valeurs, int plafond, Stream sortie) {
+        DiffuserLots((c,envoyer) => c.ExecuterRequete(sql,0,0,false,plafond,envoyer,valeurs,true),sortie,jeton);
+    }
+
+    public bool ArreterApercuJointures(Guid jeton) {
+        lock (verrou) {
+            Action arreter;
+            if (!apercusJointures.TryGetValue(jeton,out arreter)) return false;
+            arreter();
+            return true;
+        }
+    }
+
     public string EnregistrerVueJointures(string nom, string sql, object[] valeurs) {
         return Planifier(c => c.CreerVueJointures(nom,sql,valeurs)).GetAwaiter().GetResult();
     }

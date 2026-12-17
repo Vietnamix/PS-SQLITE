@@ -55,6 +55,8 @@ function verifierVentes() {
   const etat = {format:"PS-SQLITE-J2",version:1,modele:m,mode:"visuel",sql:"",parametres:"[]",
     plafond:1000,separateur:";",bom:true};
   assert.deepEqual(j.generer(j.lireEtat(JSON.stringify(etat),schema).modele,schema,cap),q);
+  assert.equal(j.lireEtat(JSON.stringify({...etat,plafond:null}),schema).plafond,null);
+  assert.throws(()=>j.lireEtat(JSON.stringify({...etat,plafond:0}),schema),/fichier/i);
   assert.deepEqual(j.lireFichierSql('-- PS-SQLITE J2 ["Orléans"]\r\n'+q.sql),q);
   return q;
 }
@@ -203,9 +205,14 @@ async function verifierInterface() {
   global.window=global;
   global.document={addEventListener(){},removeEventListener(){},createElement:n=>new Element(n),
     createElementNS:(_,n)=>new Element(n),createTextNode:s=>new Element(null,s)};
-  let definition, confirmation=false;
-  PSModules.enregistrer=(_,module)=>{definition=module};
+  let confirmation=false;
+  for (const chemin of ["/registre.js","/textes.js","/vendor/preact.umd.js","/editeur-sql.js",
+    "/textes/jointures.js","/modules/jointures.js","/textes/requete.js","/modules/requete.js",
+    "/textes/import-csv.js","/modules/import-csv.js"]) vm.runInThisContext(charge(chemin));
+  const definition=new Map(PSModules.modules()).get("jointures");
   global.confirm=()=>confirmation;
+  global.getComputedStyle=()=>({lineHeight:"21px"});
+  global.ResizeObserver=class { observe(){} disconnect(){} };
   const capacites={right:false,full:false};
   global.crypto ??= require("node:crypto").webcrypto;
   const appels=[];
@@ -215,8 +222,28 @@ async function verifierInterface() {
     appels.push(JSON.parse(options.body));
     return {ok:true,json:async()=>({correspondances:4,gauche:2,droite:3})};
   };
-  vm.runInThisContext(charge("/vendor/preact.umd.js"));
-  vm.runInThisContext(charge("/modules/jointures.js"));
+  const demandes=[];
+  let attendreArret, diagnostic;
+  const api=async (route,corps,binaire,recevoir)=>{
+    assert.equal(route,"modules/jointures/apercu");
+    demandes.push(corps);
+    if (corps.arreter) {
+      if (demandes.filter(d=>d.arreter).length===1) return {interrompu:false};
+      attendreArret();
+      return {interrompu:true};
+    }
+    if (diagnostic) return {jeux:[],messages:[diagnostic],dureeMs:1};
+    assert.equal(corps.flux,true);
+    const nombre=corps.plafond ?? 2503;
+    for (let debut=0;debut<nombre;debut+=512) {
+      recevoir({jeu:0,colonnes:["i"],lignes:Array.from({length:Math.min(512,nombre-debut)},(_,i)=>[debut+i+1])});
+      if (corps.sql.includes("longue")) {
+        await new Promise(ok=>attendreArret=ok);
+        return {jeux:[],messages:[{code:9,position:-1,erreur:"Requête interrompue."}],dureeMs:5};
+      }
+    }
+    return {jeux:[{colonnes:["i"],lignes:[],nombre,plafondAtteint:corps.plafond!==null}],messages:[],dureeMs:6};
+  };
   const tour=()=>new Promise(ok=>setImmediate(ok));
   const bouton=texte=>{
     const b=root.querySelectorAll("button").find(b=>b.textContent===texte);
@@ -234,8 +261,23 @@ async function verifierInterface() {
   const sql=()=>root.querySelector("textarea").value;
   const radios=()=>root.querySelectorAll("input").filter(el=>el.type==="radio");
   const rendu=definition.onglets.concepteur.rendre;
-  preact.render(rendu({donnees:{numero:1,nom:"clients"},contexte:{schema,session:{id:"essai"}}}),root);
+  const donnees={numero:1,nom:"clients"};
+  const Grille=()=>null;
+  preact.render(rendu({donnees,contexte:{schema,session:{id:"essai"},api,Grille}}),root);
   await tour();
+  const colorie=(zone,mot)=>{
+    assert.match(zone.querySelector(".sql-gouttiere").textContent,/^1\n2/);
+    assert.ok(zone.querySelectorAll(".sql-mot").some(el=>el.textContent===mot));
+  };
+  colorie(root.querySelector(".j2-sql"),"SELECT");
+  assert.equal(root.querySelector("textarea").readOnly,true);
+  const plafond=root.querySelectorAll("input").find(el=>el["aria-label"]==="Plafond");
+  assert.equal(plafond.value,"");
+  assert.equal(plafond.placeholder,"Aucun");
+  await clic("Exécuter");
+  assert.equal(demandes[0].plafond,null);
+  assert.equal(donnees.concepteur.state.resultats.jeux[0].nombre,2503);
+  assert.deepEqual(donnees.concepteur.state.resultats.jeux[0].lignes.at(-1),[2503]);
   await changer("Choisir une table","commandes");
   await clic("Ajouter une table");
   for (const [libelle,classe] of [["Ajouter une table","ajouter"],["Ajouter une jointure","ajouter"],
@@ -263,6 +305,8 @@ async function verifierInterface() {
     assert.match(el.querySelector(".j2-description").textContent,/clients/);
     assert.match(el.querySelector(".j2-description").textContent,/commandes/);
     assert.match(el.querySelector("code").textContent,/JOIN.*ON/);
+    assert.equal(el.querySelector(".sql-numero").textContent,"1");
+    assert.equal(el.querySelector(".sql-mot").textContent,"SELECT");
   }
   await clic("Ajouter une paire");
   const paire=root.querySelector(".j2-paires").querySelectorAll("select").slice(-2);
@@ -298,9 +342,44 @@ async function verifierInterface() {
   const editeur=root.querySelector("textarea");
   await clic("Modifier le SQL");
   assert.ok(root.querySelector("textarea")===editeur,"L’éditeur doit conserver le focus en mode texte.");
+  assert.equal(document.activeElement,editeur);
+  assert.equal(editeur.readOnly,false);
   assert.equal(root.querySelectorAll(".j2-separateur").length,1);
   await clic("Revenir au concepteur");
   assert.equal(Number(root.querySelector(".j2-separateur")["aria-valuenow"]),apres);
+  await clic("Modifier le SQL");
+  const saisir=(champ,valeur)=>{ champ.value=valeur; champ.emettre("input"); };
+  saisir(editeur,"-- longue\nSELECT ?;");
+  saisir(root.querySelector(".j2-parametres"),"[42]");
+  await tour();
+  colorie(root.querySelector(".j2-sql"),"SELECT");
+  assert.equal(root.querySelector(".sql-commentaire").textContent,"-- longue");
+  await clic("Exécuter");
+  assert.deepEqual(demandes.at(-1).valeurs,[42]);
+  assert.ok(root.querySelector(".rotation-sql"));
+  await clic("Arrêter");
+  for (let i=0;i<80 && !bouton("Arrêter").disabled;i++) await new Promise(ok=>setTimeout(ok,10));
+  assert.equal(bouton("Arrêter").disabled,true);
+  assert.equal(demandes.at(-1).jeton,demandes.at(-3).jeton);
+  assert.equal(donnees.concepteur.state.resultats.jeux[0].partiel,true);
+  assert.match(root.textContent,/résultat partiel/);
+  saisir(editeur,"-- été\nSELECT FROM t;");
+  await tour();
+  diagnostic={erreur:"Erreur SQLite",position:14,code:1};
+  await clic("Exécuter");
+  assert.match(root.textContent,/Ligne 2, colonne 8/);
+  assert.equal(editeur.selectionStart,14);
+  assert.equal(editeur.selectionEnd,15);
+  diagnostic=null;
+  saisir(editeur,"SELECT 1");
+  saisir(plafond,"7");
+  await tour();
+  await clic("Exécuter");
+  assert.equal(demandes.at(-1).plafond,7);
+  assert.match(root.textContent,/plafond atteint/);
+  confirmation=true;
+  await clic("Revenir au concepteur");
+  confirmation=false;
   await clic("Supprimer");
   assert.ok(trait());
   confirmation=true;
@@ -313,6 +392,20 @@ async function verifierInterface() {
   assert.ok(trait());
   await clic("Supprimer");
   assert.ok(!trait());
+  const assistant=new Map(PSModules.modules()).get("import-csv").onglets.assistant;
+  const vue=assistant.rendre({contexte:{session:{nom:"Essai"},capacites:{version:3040000}},donnees:{}});
+  let csv;
+  vue.ref=instance=>csv=instance;
+  preact.render(vue,root);
+  await tour();
+  const creation='CREATE TABLE "été" (\n  "note" TEXT DEFAULT \'prévue\'\n);';
+  csv.setState({etape:2,apercu:{entetes:[],noms:[]},plan:{creation,alertes:[]}});
+  await tour();
+  const script=root.querySelector(".import-csv-script");
+  colorie(script,"CREATE");
+  assert.equal(script.querySelector("textarea").readOnly,true);
+  assert.equal(script.querySelector("textarea").value,creation);
+  assert.equal(script.querySelector(".sql-chaine").textContent,"'prévue'");
   return {verifie:true};
 }
 

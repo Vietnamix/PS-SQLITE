@@ -1,4 +1,27 @@
 "use strict";
+const LectureSQL={
+  ajouter(jeux,paquet) {
+    const jeu=jeux[paquet.jeu]??={colonnes:paquet.colonnes,lignes:[],nombre:0};
+    jeu.lignes.push(...paquet.lignes);
+    jeu.nombre=jeu.lignes.length;
+  },
+  terminer(recus,bilan) {
+    bilan.jeux.forEach((j,i)=>{
+      if (recus[i]) Object.assign(recus[i],{plafondAtteint:j.plafondAtteint,nombre:j.nombre});
+      else recus[i]=j;
+    });
+    if (recus.length>bilan.jeux.length) recus.at(-1).partiel=true;
+    return {...bilan,jeux:recus};
+  },
+  async interrompre(encours,demander,fin) {
+    // Un clic peut précéder l’admission de la requête sur le thread SQLite.
+    while (encours()) {
+      if ((await demander()).interrompu) break;
+      await Promise.race([fin,new Promise(ok=>setTimeout(ok,80))]);
+    }
+    await fin;
+  }
+};
 {
   const t=PSModules.textes("requete");
   const {h}=preact;
@@ -36,23 +59,14 @@
     if (!d.occupe) return;
     if (!d.arret) d.arret=(async()=>{
       try {
-        // Un clic peut précéder l’admission de la requête sur le thread SQLite.
-        while (d.occupe) {
-          const r=await appel(d,"interrompre");
-          if (r.interrompu) break;
-          await Promise.race([d.fin,new Promise(ok=>setTimeout(ok,80))]);
-        }
-        await d.fin;
+        await LectureSQL.interrompre(()=>d.occupe,()=>appel(d,"interrompre"),d.fin);
       } catch (e) { d.erreur=e.message; d.actualiser(); }
     })();
     await d.arret;
     if (d.occupe && d.erreur) d.arret=null;
   }
   function lot(d,paquet) {
-    const jeux=d.bilan.jeux;
-    const jeu=jeux[paquet.jeu]??={colonnes:paquet.colonnes,lignes:[],nombre:0};
-    jeu.lignes.push(...paquet.lignes);
-    jeu.nombre=jeu.lignes.length;
+    LectureSQL.ajouter(d.bilan.jeux,paquet);
     if (!d.rappel) d.rappel=setTimeout(()=>{ d.rappel=null; d.actualiser(); },50);
   }
   async function executer(d,courante=false,commande="") {
@@ -97,15 +111,9 @@
         while (indice<m.debut) if (source[indice++]==="\n") ligne++;
         m.ligne=ligne;
       }
-      const recus=d.bilan.jeux;
-      r.jeux.forEach((j,i)=>{
-        if (recus[i]) Object.assign(recus[i],{plafondAtteint:j.plafondAtteint,nombre:j.nombre});
-        else recus[i]=j;
-      });
-      if (recus.length>r.jeux.length) recus.at(-1).partiel=true;
-      d.bilan={...r,jeux:recus};
+      d.bilan=LectureSQL.terminer(d.bilan.jeux,r);
       const echec=r.messages.some(m=>m.erreur);
-      d.messages=echec || !recus.length;
+      d.messages=echec || !d.bilan.jeux.length;
       return !echec;
     } catch (e) {
       d.erreur=e.message;

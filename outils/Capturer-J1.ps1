@@ -1,7 +1,8 @@
 ﻿#requires -Version 5.1
-param([string]$Script="$PSScriptRoot\..\.travail\j1\PS-SQLITE.ps1",[string]$Edge,
+param([string]$Script="$PSScriptRoot\..\dist\PS-SQLITE.ps1",[string]$Edge,
       [string]$Travail="$PSScriptRoot\..\.travail\j1",[switch]$ParcoursIntegration)
 $ErrorActionPreference='Stop'
+$Script=(Resolve-Path -LiteralPath $Script).ProviderPath
 $racine=Split-Path $PSScriptRoot
 $travail=[IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)).FullName
 $source=(Resolve-Path -LiteralPath "$racine\essais\csv\utf8.csv").ProviderPath
@@ -52,7 +53,11 @@ $action=@'
   if (etape===1) return;
   await clic(assistant,"Suivant");
   await clic(assistant,"Vérifier la destination");
-  await attendre(()=>document.querySelector(assistant+" .import-csv-script"));
+  const script=await attendre(()=>document.querySelector(assistant+" .import-csv-script"));
+  await attendre(()=>script.querySelector(".sql-mot")?.textContent==="CREATE" &&
+    script.querySelector(".sql-gouttiere")?.textContent.startsWith("1\n2") &&
+    script.querySelector("textarea")?.readOnly,"Script CREATE TABLE coloré et numéroté absent.");
+  if (etape===2) script.scrollIntoView({block:"nearest"});
   if (etape===2) return;
   await clic(assistant,"Importer");
   await attendre(()=>document.querySelector(assistant+" h3[role=status]")?.textContent==="Import terminé");

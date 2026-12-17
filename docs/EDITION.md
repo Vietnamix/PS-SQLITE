@@ -30,7 +30,7 @@ Si le contenu a changé depuis la lecture, **Recharger la ligne** abandonne le b
 
 Les suppressions multiples s’effectuent du bas vers le haut et s’arrêtent à la première erreur. Chaque suppression a sa propre transaction. Les actions de clé étrangère configurées dans la base s’appliquent.
 
-Dépliez **Journal SQL** pour consulter les 40 dernières instructions de données de l’onglet, les plus récentes en premier. Sous chaque SQL figurent séparément les valeurs liées dans l’ordre des points d’interrogation. Le journal peut contenir des données sensibles. Il reste en mémoire dans l’onglet.
+Dépliez **Journal SQL** pour consulter les 40 dernières instructions de données de l’onglet, les plus récentes en premier. Chaque instruction est colorée et numérotée à partir de la ligne 1. Les valeurs liées figurent sous l’instruction dans l’ordre des points d’interrogation. Le journal peut contenir des données sensibles. Il reste en mémoire dans l’onglet.
 
 ## Fonctionnement interne
 

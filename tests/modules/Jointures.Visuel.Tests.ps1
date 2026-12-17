@@ -14,7 +14,8 @@ INSERT INTO volume SELECT 1 FROM n;
     $etatJ4.Sessions[$sessionJ4.Id]=$sessionJ4
     $routeJ4 = '/api/modules/jointures/compter'
     $ressources = @{}
-    foreach ($route in '/vendor/preact.umd.js','/textes/jointures.js','/modules/jointures.js','/modules/jointures.css') {
+    foreach ($route in '/vendor/preact.umd.js','/editeur-sql.js','/textes/jointures.js','/modules/jointures.js','/modules/jointures.css',
+        '/textes/requete.js','/modules/requete.js','/textes.js','/registre.js','/textes/import-csv.js','/modules/import-csv.js') {
         $ressources[$route]=$fichiers[$route].Texte
     }
     function Invoke-ScenarioJointures([string]$Scenario) {
@@ -101,5 +102,72 @@ Describe 'Concepteur visuel et lignes isolées' {
 
     It 'exerce les sept diagrammes, les traits, les boutons et les séparateurs dans un DOM simulé' {
         (Invoke-ScenarioJointures interface).verifie | Should -BeTrue
+    }
+
+    It 'diffuse plus de 1 000 lignes avec leurs paramètres, un total exact et un plafond facultatif' {
+        $sql='WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) SELECT i FROM n;'
+        $route='/api/modules/jointures/apercu'
+        $demande=@{id=$sessionJ4.Id;jeton=[guid]::NewGuid().ToString();flux=$true;sql=$sql;valeurs=@(2503)}
+        $r=Invoke-PsSqliteSimulation $etatJ4 $route ($demande | ConvertTo-Json)
+        $r.ContentType | Should -Match 'ndjson'
+        $lots=@($r.Texte.Trim().Split([char]10) | ForEach-Object { ConvertFrom-Json $_ })
+        $lots.Count | Should -BeGreaterThan 5
+        $lots[0].lignes.Count | Should -BeLessOrEqual 512
+        $lots[-2].lignes[-1][0] | Should -Be 2503
+        ($lots[0..($lots.Count-2)] | ForEach-Object { $_.lignes.Count } | Measure-Object -Sum).Sum | Should -Be 2503
+        $lots[-1].jeux[0].nombre | Should -Be 2503
+        $lots[-1].jeux[0].plafondAtteint | Should -BeFalse
+        $demande.plafond=51
+        $r=Invoke-PsSqliteSimulation $etatJ4 $route ($demande | ConvertTo-Json)
+        $fin=$r.Texte.Trim().Split([char]10)[-1] | ConvertFrom-Json
+        $fin.jeux[0].nombre | Should -Be 51
+        $fin.jeux[0].plafondAtteint | Should -BeTrue
+    }
+
+    It 'conserve les restrictions de lecture et les positions dans le flux' {
+        $route='/api/modules/jointures/apercu'
+        $demande=@{id=$sessionJ4.Id;jeton=[guid]::NewGuid().ToString();flux=$true}
+        foreach ($sql in 'DELETE FROM clients RETURNING id','SELECT 1; SELECT 2','SELECT :nom') {
+            $demande.sql=$sql
+            $r=Invoke-PsSqliteSimulation $etatJ4 $route ($demande | ConvertTo-Json)
+            $fin=$r.Texte.Trim() | ConvertFrom-Json
+            $fin.jeux.Count | Should -Be 0
+            $fin.messages[0].erreur | Should -Not -BeNullOrEmpty
+        }
+        $demande.sql="SELECT 'été', FROM clients"
+        $r=Invoke-PsSqliteSimulation $etatJ4 $route ($demande | ConvertTo-Json)
+        $fin=$r.Texte.Trim() | ConvertFrom-Json
+        if ($fin.messages[0].position -ge 0) { $fin.messages[0].position | Should -Be $demande.sql.IndexOf('FROM') }
+        ($sessionJ4.Executer('SELECT count(*) FROM clients',$null,$null,1) | ConvertFrom-Json).jeux[0].lignes[0][0] | Should -Be 4
+    }
+
+    It 'arrête uniquement la diffusion désignée et libère la session' {
+        $route='/api/modules/jointures/apercu'
+        $jeton=[guid]::NewGuid().ToString()
+        $sql='WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT i FROM n'
+        $ctx=New-PsSqliteSimulation $etatJ4 $route (@{id=$sessionJ4.Id;jeton=$jeton;flux=$true;sql=$sql} | ConvertTo-Json)
+        $ps=[PowerShell]::Create()
+        try {
+            $null=$ps.AddScript($requete).AddArgument($ctx).AddArgument($etatJ4)
+            $travail=$ps.BeginInvoke()
+            $chrono=[Diagnostics.Stopwatch]::StartNew()
+            while (!$ctx.Response.OutputStream.Length -and !$travail.IsCompleted -and $chrono.Elapsed.TotalSeconds -lt 6) {
+                Start-Sleep -Milliseconds 10
+            }
+            $ctx.Response.OutputStream.Length | Should -BeGreaterThan 0
+            $demande=@{id=$sessionJ4.Id;jeton=[guid]::NewGuid().ToString();arreter=$true}
+            (Invoke-PsSqliteJson $etatJ4 $route $demande).interrompu | Should -BeFalse
+            $demande.jeton=$jeton
+            (Invoke-PsSqliteJson $etatJ4 $route $demande).interrompu | Should -BeTrue
+            $travail.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
+            $null=$ps.EndInvoke($travail)
+            $fin=[Text.Encoding]::UTF8.GetString($ctx.Response.OutputStream.ToArray()).Trim().Split([char]10)[-1] | ConvertFrom-Json
+            $fin.messages[0].code | Should -Be 9
+            (Invoke-PsSqliteJson $etatJ4 $route $demande).interrompu | Should -BeFalse
+            $sessionJ4.Executer('SELECT 42',$null,$null,1) | Should -Match '42'
+        } finally {
+            $null=$sessionJ4.ArreterApercuJointures([guid]$jeton)
+            $ps.Dispose()
+        }
     }
 }

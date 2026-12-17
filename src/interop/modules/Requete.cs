@@ -71,7 +71,8 @@ public sealed partial class Connexion {
         if (fin == 0) throw new ArgumentException("Aucune instruction sous le curseur.");
     }
 
-    internal string ExecuterRequete(string texte, int debut, int fin, bool courante, int plafond, Action<string> envoyer = null) {
+    internal string ExecuterRequete(string texte, int debut, int fin, bool courante, int plafond,
+                                    Action<string> envoyer = null, object[] valeurs = null, bool lectureJointures = false) {
         if (plafond < (envoyer == null ? 1 : 0) || plafond > 100000) throw new ArgumentException("Plafond hors limites.");
         if (String.IsNullOrWhiteSpace(texte) || texte.Contains("\0")) throw new ArgumentException("SQL vide ou invalide.");
         if (debut < 0 || fin < debut || fin > texte.Length) throw new ArgumentException("Sélection invalide.");
@@ -115,6 +116,7 @@ public sealed partial class Connexion {
             indice = suivant;
         };
         try {
+            if (lectureJointures) VerifierRequeteJointures(sql,valeurs);
             Action<int> debutInstruction =
                 delegate(int offset) {
                     depart = offset;
@@ -124,7 +126,7 @@ public sealed partial class Connexion {
                 };
             Action<int> finInstruction = delegate(int suite) { bilan(suite,null); };
             if (envoyer == null) EcrireJeux(jeux,sql,null,null,plafond,debutInstruction,finInstruction);
-            else DiffuserJeux(jeux,sql,plafond,debutInstruction,finInstruction,envoyer);
+            else DiffuserJeux(jeux,sql,valeurs,plafond,debutInstruction,finInstruction,envoyer);
         } catch (Exception e) {
             if (!(e is ErreurSql) && !(e is ArgumentException)) throw;
             // Une ligne ou un jeu incomplet ne doit pas invalider les résultats précédents.
@@ -139,7 +141,7 @@ public sealed partial class Connexion {
     }
 
     // Les lignes ne sont jamais accumulées dans le bilan terminal.
-    void DiffuserJeux(StringBuilder jeux, string sql, int plafond, Action<int> avant,
+    void DiffuserJeux(StringBuilder jeux, string sql, object[] valeurs, int plafond, Action<int> avant,
                       Action<int> apres, Action<string> envoyer) {
         int numero = 0, taille = 0;
         long nombre = 0;
@@ -153,7 +155,7 @@ public sealed partial class Connexion {
             taille = 0;
             delai.Restart();
         };
-        Parcourir(sql,null,null,plafond,
+        Parcourir(sql,null,valeurs,plafond,
             delegate(IntPtr st,int n) {
                 if (n == 0) return;
                 string[] noms = new string[n];

@@ -250,7 +250,7 @@
           page && !page.raison && h("span",null,t.identite+" · "+page.identite.join(", ")),
           h("span",null,this.busy ? t.attente : message || (page && !page.raison ? t.aide : ""))),
         h("details",{class:"ed-journal"},h("summary",null,t.journal+" ("+journal.length+")"),
-          journal.map(entree=>h("div",null,h("pre",null,entree.sql),
+          journal.map(entree=>h("div",null,EditeurSQL.extrait(entree.sql),
             h("small",null,t.valeurs),h("pre",null,JSON.stringify(entree.valeurs))))));
     }
   }

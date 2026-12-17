@@ -65,25 +65,56 @@ public sealed partial class Session {
     // Le thread SQLite peut finaliser indépendamment des dernières écritures HTTP.
     // La file bornée évite d’accumuler les données d’un navigateur lent.
     public void DiffuserRequete(string sql, int debut, int fin, bool courante, int plafond, Stream sortie) {
+        DiffuserLots((c,envoyer) => c.ExecuterRequete(sql,debut,fin,courante,plafond,envoyer),sortie);
+    }
+
+    void DiffuserLots(Func<Connexion,Action<string>,string> lire, Stream sortie, Guid? jeton = null) {
         using (var lots = new BlockingCollection<string>(4)) {
-            var travail = Planifier(c => c.ExecuterRequete(sql,debut,fin,courante,plafond,delegate(string paquet) {
-                while (!lots.TryAdd(paquet,50)) c.VerifierAnnulation();
-            }));
-            var termine = travail.ContinueWith(delegate(Task<string> t) { lots.CompleteAdding(); },
-                                 TaskContinuationOptions.ExecuteSynchronously);
-            Action<string> ecrire = delegate(string paquet) {
-                byte[] octets = Encoding.UTF8.GetBytes(paquet + "\n");
-                sortie.Write(octets,0,octets.Length);
-                sortie.Flush();
-            };
-            try {
-                foreach (string lot in lots.GetConsumingEnumerable()) ecrire(lot);
-                ecrire(travail.GetAwaiter().GetResult());
-            } finally {
-                if (!travail.IsCompleted) {
-                    Interrompre();
+            Connexion lecture = null;
+            bool annuler = false;
+            Action arreter = delegate {
+                lock (verrou) {
+                    annuler = true;
+                    if (lecture != null) lecture.Interrompre();
                 }
-                termine.GetAwaiter().GetResult();
+            };
+            if (jeton.HasValue) {
+                lock (verrou) {
+                    if (apercusJointures.ContainsKey(jeton.Value))
+                        throw new ArgumentException("Cet aperçu est déjà en cours.");
+                    apercusJointures.Add(jeton.Value,arreter);
+                }
+            }
+            try {
+                var travail = Planifier(c => {
+                    lock (verrou) {
+                        lecture = c;
+                        if (annuler) c.Interrompre();
+                    }
+                    try {
+                        return lire(c,delegate(string paquet) {
+                            while (!lots.TryAdd(paquet,50)) c.VerifierAnnulation();
+                        });
+                    } finally {
+                        lock (verrou) lecture = null;
+                    }
+                });
+                var termine = travail.ContinueWith(delegate(Task<string> t) { lots.CompleteAdding(); },
+                                     TaskContinuationOptions.ExecuteSynchronously);
+                Action<string> ecrire = delegate(string paquet) {
+                    byte[] octets = Encoding.UTF8.GetBytes(paquet + "\n");
+                    sortie.Write(octets,0,octets.Length);
+                    sortie.Flush();
+                };
+                try {
+                    foreach (string lot in lots.GetConsumingEnumerable()) ecrire(lot);
+                    ecrire(travail.GetAwaiter().GetResult());
+                } finally {
+                    if (!travail.IsCompleted) arreter();
+                    termine.GetAwaiter().GetResult();
+                }
+            } finally {
+                if (jeton.HasValue) lock (verrou) apercusJointures.Remove(jeton.Value);
             }
         }
     }

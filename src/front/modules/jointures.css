@@ -239,7 +239,8 @@
   box-shadow:inset 3px 0 var(--accent);
 }
 .j2-choix:focus-within { outline:2px solid var(--accent); }
-.j2-choix code { line-height:1.26; font-size:var(--t-12); white-space:pre-wrap; color:var(--texte-2); }
+.j2-choix .sql-extrait { font-size:var(--t-12); line-height:1.35; }
+.j2-aide-sql { color:var(--texte-2); }
 .j2-description { display:grid; gap:2px; }
 .j2-venn { width:78px; stroke:var(--texte); stroke-width:1.2; }
 .j2-venn .j2-retenue { fill:var(--accent); }
@@ -250,7 +251,7 @@
 .j2-bilan strong { font-size:var(--t-14); color:var(--accent-texte); }
 @media (max-width:850px) {
   .j2-choix { grid-template-columns:18px 78px minmax(0,1fr); }
-  .j2-choix code { grid-column:2/-1; }
+  .j2-choix :is(code,.j2-aide-sql) { grid-column:2/-1; }
   .j2-pied { overflow:auto; max-height:32vh; }
 }
 .j2-criteres { overflow:auto; }
@@ -260,20 +261,7 @@
 .j2-criteres .saisie[type="number"] { width:52px; }
 .j2-criteres tr:hover .saisie, .j2-criteres tr:hover .liste { border-color:var(--bord); }
 .j2-criteres td .j2-ligne { flex-wrap:nowrap; }
-.j2-editeur {
-  display:block;
-  width:100%;
-  flex:1;
-  min-height:40px;
-  padding:var(--e-2) var(--e-3);
-  resize:none;
-  border:0;
-  background:var(--fond-code, var(--fond-surface));
-  color:var(--texte);
-  tab-size:4;
-  font-size:var(--t-13);
-}
-.j2-editeur:focus-visible { outline-offset:-2px; }
+.j2-sql > .sql-editeur { min-height:40px; }
 .j2-sql > .j2-ligne { padding:var(--e-1) var(--e-2); }
 .j2-parametres { width:min(390px,52vw); }
 .j2-grille {
