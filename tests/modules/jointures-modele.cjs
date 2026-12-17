@@ -1,11 +1,17 @@
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const vm = require("node:vm");
+const entree = JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+const {scenario,ressources} = entree;
+const schema = entree.schema ?? JSON.parse(entree.schemaJson);
 let textes;
 global.PSModules = {definirTextes: (_id,libelles) => { textes = libelles; }, textes: () => textes};
-require("../../src/front/textes/jointures.js");
-const j = require("../../src/front/modules/jointures.js");
-const {schema,scenario} = JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+const charge = chemin => ressources?.[chemin] ?? fs.readFileSync(__dirname+"/../../src/front"+chemin,"utf8");
+vm.runInThisContext(charge("/textes/jointures.js"));
+const chargeur = {exports:{}};
+vm.runInThisContext("(function(module){"+charge("/modules/jointures.js")+"\n})")(chargeur);
+const j = chargeur.exports;
 const cap = {right:true,full:true};
 const modele = (...noms) => noms.reduce((m,nom) => j.ajouterTable(m,nom,schema),j.nouveauModele());
 const critere = (m,n,colonne,options = {}) => ({
@@ -117,7 +123,201 @@ function volume() {
   return j.generer(m,schema,cap);
 }
 
+function septTypes() {
+  const m = modele("clients","commandes");
+  const lien = joindre(m,0,1,"INNER");
+  lien.paires.push({gauche:"zone",droite:"secteur"});
+  m.criteres = [critere(m,0,"ligne",{tri:"ASC",alias:"g"}),critere(m,1,"ligne",{tri:"ASC",ordre:2,alias:"d"})];
+  const requetes = {};
+  for (const type of ["INNER","LEFT","RIGHT","FULL","LEFT_ONLY","RIGHT_ONLY","FULL_ONLY"]) {
+    lien.type = type;
+    const {sql} = j.generer(m,schema,cap);
+    assert.ok(sql.includes(type.split("_")[0]+" JOIN"));
+    assert.equal(sql.includes("IS NULL"),type.endsWith("_ONLY"));
+    if (/^(RIGHT|FULL)/.test(type)) assert.throws(() => j.generer(m,schema,{}),/sonde/);
+    requetes[type] = sql;
+  }
+  m.criteres.push(critere(m,0,"zone",{sortie:false,op:"=",valeur:"est"}),
+    critere(m,1,"secteur",{sortie:false,op:"=",combinaison:"OR",valeur:"ouest"}));
+  const q = j.generer(m,schema,cap);
+  assert.match(q.sql,/IS NULL OR .* IS NULL\) AND \(.* = \? OR .* = \?\)/);
+  assert.deepEqual(q.valeurs,["est","ouest"]);
+  return requetes;
+}
+
+// DOM minimal adapté du contrôle du socle. Le rendu et les événements passent par Preact.
+class Element {
+  constructor(tag,data="") {
+    this.localName=tag;this.nodeType=tag?1:3;this.data=data;
+    this.childNodes=[];this.dataset={}; this.className="";
+    this.style={setProperty(n,v){this[n]=v}}; this.scrollTop=0;this.clientHeight=790;
+    this.events={};this.ondblclick=null;this.onkeydown=null;this.onpointerdown=null;this.oncontextmenu=null;this.value='';this.readOnly=false;this.disabled=false;this.hidden=false;this.onclick=null;this.oninput=null;this.onchange=null;
+  }
+  get children(){return this.childNodes}
+  get firstChild(){return this.childNodes[0]}
+  get nextSibling(){return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this)+1]}
+  get textContent(){return this.data+this.children.map(c=>c.textContent).join("")}
+  set textContent(s){this.data=String(s);this.replaceChildren()}
+  setAttribute(n,v){if(n==='class')this.className=v;else if(n.indexOf('data-')===0)this.dataset[n.slice(5)]=v;else this[n]=v}
+  getAttribute(n){return n.indexOf('data-')===0?this.dataset[n.slice(5)]:this[n]}
+  removeAttribute(n){delete this[n]}
+  insertBefore(el,avant){if(el===avant)return;el.remove();this.childNodes.splice(avant?this.childNodes.indexOf(avant):this.childNodes.length,0,el);el.parentNode=this;return el}
+  removeChild(el){this.childNodes.splice(this.childNodes.indexOf(el),1);el.parentNode=null}
+  remove(){this.parentNode?.removeChild(this)}
+  appendChild(el){return this.insertBefore(el)}
+  append(el){this.appendChild(el)}
+  replaceChildren(...enfants){this.childNodes=[];enfants.forEach(e=>this.appendChild(e))}
+  replaceChild(n,v){this.insertBefore(n,v);v.remove()}
+  addEventListener(n,e){this.events[n]=e}
+  removeEventListener(n){delete this.events[n]}
+  emettre(type,options={}) {
+    const fn=this.events[type];
+    assert.ok(fn,type);
+    fn.call(this,{type,currentTarget:this,target:this,preventDefault(){},...options});
+  }
+  click(){assert.ok(!this.disabled,this.textContent);this.emettre("click")}
+  setPointerCapture(){}
+  closest(){return null}
+  createTHead(){return this.appendChild(new Element("thead"))}
+  createTBody(){return this.appendChild(new Element("tbody"))}
+  insertRow(){return this.appendChild(new Element("tr"))}
+  insertCell(){return this.appendChild(new Element("td"))}
+  set innerHTML(v){assert.equal(this.localName,"template");assert.match(v,/^<svg/);this.content={firstChild:new Element("svg")}}
+  get lastElementChild(){return this.children.at(-1)}
+  setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b}
+  focus(){document.activeElement=this}
+  showModal(){this.open=true}
+  close(){this.open=false}
+  getBoundingClientRect(){return {left:4,bottom:10}}
+  querySelectorAll(s){
+    const l=this.children.flatMap(e=>[e,...e.querySelectorAll("*")]);
+    if(s==="*")return l;
+    if(s==="i[data-icone]")return l.filter(e=>e.localName==="i"&&e.dataset.icone);
+    return l.filter(e=>s.startsWith(".")?e.className.split(" ").includes(s.slice(1)):e.localName===s)
+  }
+  querySelector(s){return this.querySelectorAll(s)[0]}
+}
+const root=new Element("div");
+
+async function verifierInterface() {
+  global.window=global;
+  global.document={addEventListener(){},removeEventListener(){},createElement:n=>new Element(n),
+    createElementNS:(_,n)=>new Element(n),createTextNode:s=>new Element(null,s)};
+  let definition, confirmation=false;
+  PSModules.enregistrer=(_,module)=>{definition=module};
+  global.confirm=()=>confirmation;
+  const capacites={right:false,full:false};
+  global.crypto ??= require("node:crypto").webcrypto;
+  const appels=[];
+  global.fetch=async (route,options)=>{
+    if (route.endsWith("capacites")) return {ok:true,json:async()=>capacites};
+    assert.equal(route,"/api/modules/jointures/compter");
+    appels.push(JSON.parse(options.body));
+    return {ok:true,json:async()=>({correspondances:4,gauche:2,droite:3})};
+  };
+  vm.runInThisContext(charge("/vendor/preact.umd.js"));
+  vm.runInThisContext(charge("/modules/jointures.js"));
+  const tour=()=>new Promise(ok=>setImmediate(ok));
+  const bouton=texte=>{
+    const b=root.querySelectorAll("button").find(b=>b.textContent===texte);
+    assert.ok(b,texte);
+    return b;
+  };
+  const changer=async (nom,valeur)=>{
+    const champ=root.querySelectorAll("select").find(el=>el["aria-label"]===nom);
+    champ.value=valeur;
+    champ.emettre("change");
+    await tour();
+  };
+  const clic=async nom=>{bouton(nom).click();await tour()};
+  const trait=()=>root.querySelector(".j2-trait");
+  const sql=()=>root.querySelector("textarea").value;
+  const radios=()=>root.querySelectorAll("input").filter(el=>el.type==="radio");
+  const rendu=definition.onglets.concepteur.rendre;
+  preact.render(rendu({donnees:{numero:1,nom:"clients"},contexte:{schema,session:{id:"essai"}}}),root);
+  await tour();
+  await changer("Choisir une table","commandes");
+  await clic("Ajouter une table");
+  for (const [libelle,classe] of [["Ajouter une table","ajouter"],["Ajouter une jointure","ajouter"],
+    ["Modifier","modifier"],["Supprimer","supprimer"],["Exécuter","executer"]]) {
+    assert.ok(bouton(libelle).className.includes("j2-"+classe));
+    assert.ok(bouton(libelle).querySelector("svg"));
+    assert.ok(ressources["/modules/jointures.css"].includes(".j2-"+classe) || classe==="executer");
+  }
+  const cartes=root.querySelectorAll(".j2-table");
+  assert.notEqual(cartes[0].style["--j2-table"],cartes[1].style["--j2-table"]);
+  assert.equal(trait().querySelector(".j2-segment").style.stroke,cartes[0].style["--j2-table"]);
+  assert.match(trait().className,/j2-proposition/);
+  assert.equal(Number(trait().getAttribute("tabindex")),0);
+  trait().click();await tour();
+  assert.match(trait().className,/j2-selection/);
+  await clic("Modifier");
+  assert.ok(root.querySelector("dialog").open);
+  assert.deepEqual(radios().filter(el=>el.disabled).map(el=>el.value),["RIGHT","FULL","RIGHT_ONLY","FULL_ONLY"]);
+  assert.equal(root.querySelectorAll(".j2-raison").length,4);
+  const choix=root.querySelectorAll(".j2-choix");
+  assert.equal(choix.length,7);
+  assert.deepEqual(choix.map(el=>el.querySelector(".j2-venn").querySelectorAll("path")
+    .map(p=>Number(p.className==="j2-retenue")).join("")),["001","101","011","111","100","010","110"]);
+  for (const el of choix) {
+    assert.match(el.querySelector(".j2-description").textContent,/clients/);
+    assert.match(el.querySelector(".j2-description").textContent,/commandes/);
+    assert.match(el.querySelector("code").textContent,/JOIN.*ON/);
+  }
+  await clic("Ajouter une paire");
+  const paire=root.querySelector(".j2-paires").querySelectorAll("select").slice(-2);
+  for (const [champ,v] of [[paire[0],"zone"],[paire[1],"secteur"]]) {
+    champ.value=v;champ.emettre("change");await tour();
+  }
+  await clic("Compter");
+  assert.equal(appels[0].paires.length,2);
+  assert.deepEqual(root.querySelector(".j2-bilan").querySelectorAll("strong").map(el=>el.textContent),["4","2","3"]);
+  radios()[4].emettre("change");await tour();
+  await clic("Valider");
+  assert.match(sql(),/LEFT JOIN.* AND .*\nWHERE "commandes"."client_id" IS NULL/);
+  assert.equal(trait().querySelectorAll("polygon").length,2);
+  assert.equal(trait().querySelectorAll(".j2-cible").length,2);
+  assert.match(trait().querySelector("text").textContent,/≠/);
+  capacites.right=capacites.full=true;
+  trait().emettre("dblclick");await tour();
+  radios()[3].emettre("change");await tour();
+  await clic("Appliquer");
+  assert.match(sql(),/FULL JOIN/);
+  assert.equal(trait().querySelectorAll("polygon").length,4);
+  await changer("Ajouter un critère","0");
+  assert.equal(root.querySelector(".j2-reference").style["--j2-table"],cartes[0].style["--j2-table"]);
+  const separateurs=root.querySelectorAll(".j2-separateur");
+  assert.equal(separateurs.length,3);
+  const sep=separateurs[0], avant=Number(sep["aria-valuenow"]);
+  sep.emettre("keydown",{key:"ArrowDown"});await tour();
+  assert.equal(Number(sep["aria-valuenow"]),avant+1);
+  sep.emettre("pointerdown",{button:0,clientY:100});
+  sep.onpointermove({clientY:24});await tour();
+  const apres=Number(sep["aria-valuenow"]);
+  assert.ok(apres<avant);
+  const editeur=root.querySelector("textarea");
+  await clic("Modifier le SQL");
+  assert.ok(root.querySelector("textarea")===editeur,"L’éditeur doit conserver le focus en mode texte.");
+  assert.equal(root.querySelectorAll(".j2-separateur").length,1);
+  await clic("Revenir au concepteur");
+  assert.equal(Number(root.querySelector(".j2-separateur")["aria-valuenow"]),apres);
+  await clic("Supprimer");
+  assert.ok(trait());
+  confirmation=true;
+  root.querySelector(".j2-diagramme").emettre("keydown",{key:"Delete",target:trait()});await tour();
+  assert.ok(!trait());
+  await clic("Ajouter une jointure");
+  await changer("Colonne de gauche","id");
+  await changer("Colonne de droite","client_id");
+  await clic("Valider");
+  assert.ok(trait());
+  await clic("Supprimer");
+  assert.ok(!trait());
+  return {verifie:true};
+}
+
 const scenarios = {ventes:verifierVentes, agregats:verifierAgregats, auto:verifierAutoJointure,
-  propositions:verifierPropositions, volume};
-const resultat = scenarios[scenario]();
-fs.writeFileSync(process.argv[3],JSON.stringify(resultat).replace(/[^\x00-\x7F]/g,c => "\\u"+c.charCodeAt(0).toString(16).padStart(4,"0")));
+  propositions:verifierPropositions, volume, septTypes, interface:verifierInterface};
+Promise.resolve(scenarios[scenario]()).then(resultat => {
+  fs.writeFileSync(process.argv[3],JSON.stringify(resultat).replace(/[^\x00-\x7F]/g,c => "\\u"+c.charCodeAt(0).toString(16).padStart(4,"0")));
+}).catch(e=>{console.error(e);process.exitCode=1});

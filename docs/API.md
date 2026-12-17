@@ -67,7 +67,7 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 
 Les chemins relatifs de l’API partent du dossier de lancement. Les chemins locaux absolus sont acceptés. Les URI SQLite sont réservées au constructeur C# de bas niveau. Le navigateur de dossiers retourne au maximum 1 000 entrées contenant `nom`, `chemin` et le booléen `dossier`. Il ignore les entrées masquées et système. À la racine, `parent` vaut `null`.
 
-La liste contient les dossiers et les fichiers du type demandé. Le serveur accepte `type=bases` (par défaut) pour `.db`, `.db3`, `.sqlite` et `.sqlite3`, ou `type=csv` pour `.csv`, `.tsv` et `.txt`. Toute autre valeur donne une réponse `400`. La saisie directe reste disponible pour les autres extensions.
+La liste contient les dossiers et les fichiers du type demandé. Le serveur accepte `type=bases` (par défaut) pour `.db`, `.db3`, `.sqlite` et `.sqlite3`, `type=csv` pour `.csv`, `.tsv` et `.txt` ou `type=sql` pour `.sql` et `.txt`. Toute autre valeur donne une réponse `400`. La saisie directe reste disponible pour les autres extensions.
 
 Avec `parentSiFichier=1`, un chemin qui ne désigne pas un dossier existant et qui se termine par un nom est interprété comme un chemin de fichier. La réponse liste alors son dossier parent, s’il est accessible, même si le fichier n’existe pas encore. Un chemin de dossier se terminant par une barre oblique ou une barre oblique inverse reste traité comme tel.
 
@@ -158,13 +158,37 @@ Les routes du module `requete` reçoivent des POST JSON authentifiés. Le champ 
 | Route sous `/api/modules/requete/` | Entrée | Réponse |
 | --- | --- | --- |
 | `ouvrir` | `{id}` | Session enfant avec son propre `id`, le même fichier et le mode de lecture effectif de la base. Utiliser cet identifiant enfant comme `onglet` ensuite. |
-| `executer` | `{id, onglet, sql}` et éventuellement `debut`, `fin`, `courante`, `plafond` | `{jeux, messages, transaction, acces, dureeMs}` |
+| `executer` | `{id, onglet, sql}` et éventuellement `debut`, `fin`, `courante`, `plafond`, `flux` | `{jeux, messages, transaction, acces, dureeMs}` ou flux NDJSON |
+| `lire-fichier` | `{id, onglet, chemin}` | `{chemin, nom, texte, encodage}` |
+| `enregistrer` | `{id, onglet, chemin, texte}`, éventuellement `remplacer:true` | `{chemin, nom}` avec `confirmer:true` si la destination existe et reste à confirmer |
+| `vue` | `{id, nom, sql}` ou `{id, nom, ancien}`, éventuellement `version` | `{confirmer:false}` en cas de succès ou `{confirmer:true, version, dependances}` |
 | `etat` | `{id, onglet}` | `{transaction, acces}` sur le thread propriétaire |
 | `interrompre` | `{id, onglet}` | `{interrompu}` pour le travail en cours |
 | `fermer` | `{id, onglet}` | `{}` après libération. Une transaction non validée est annulée. |
 
-Envoyer le texte entier dans `sql`. Les décalages de ce module sont en **unités UTF-16** à partir de zéro, comme dans une zone de texte JavaScript. Le segment commence à `debut` inclus et se termine à `fin` exclue. Une sélection vide ou absente exécute tout. Avec `courante:true`, `debut` désigne le curseur. Le plafond commun vaut 1 000 par défaut. Les commandes de transaction passent par `executer` avec `sql` égal à `COMMIT` ou `ROLLBACK`.
+Sans `flux:true`, envoyer le texte entier dans `sql`. Les décalages de ce module sont en **unités UTF-16** à partir de zéro, comme dans une zone de texte JavaScript. Le segment commence à `debut` inclus et se termine à `fin` exclue. Une sélection vide ou absente exécute tout. Avec `courante:true`, `debut` désigne le curseur. Le format JSON historique conserve son plafond de 1 000 par défaut. Les commandes de transaction passent par `executer` avec `sql` égal à `COMMIT` ou `ROLLBACK`.
 
 Le serveur renvoie un bilan HTTP 200 même en cas d’erreur d’instruction. Vérifier `messages` avant de conclure au succès. Le lot s’arrête à la première erreur et conserve les jeux terminés. Chaque message contient `debut`, `texte` (au plus 120 unités), `modifications`, `dureeMs` et `fin` au format ISO 8601. Une erreur ajoute `erreur`, `code`, `codeEtendu` et `position` dans le texte entier, ou -1 si indisponible. Les entrées invalides et les sessions absentes suivent les statuts habituels 400 et 404. La route commune `/api/executer` conserve sa convention en octets UTF-8.
 
 `transaction` indique si la validation automatique est désactivée. Le champ `acces` distingue 0 sans accès actif, 1 en lecture et 2 en écriture. Juste après BEGIN, `transaction` peut être vrai avec `acces` à 0. Voir aussi le [guide des fenêtres SQL](REQUETE.md).
+
+### Lecture progressive de la fenêtre SQL
+
+Avec `flux:true`, omettez `plafond` pour lire toutes les lignes ou fournissez un entier de 1 à 100 000 par jeu. Pour une sélection non vide, envoyez dans `sql` uniquement le fragment à exécuter. Les coordonnées facultatives `debut` et `fin` de la sélection d’origine servent à contrôler sa longueur. Les positions retournées sont relatives au fragment. Ajoutez son décalage d’origine aux positions connues avant d’afficher les diagnostics. Pour l’instruction courante, envoyez le texte entier avec `courante:true` et la position du curseur dans `debut`.
+
+La réponse HTTP segmentée de type `application/x-ndjson` contient un objet JSON UTF-8 par ligne. Reconstituez les lignes à travers les limites des blocs HTTP. Exemple simplifié pour un jeu de deux lignes.
+
+```json
+{"jeu":0,"colonnes":["id"],"lignes":[[1],[2]]}
+{"jeux":[{"jeu":0,"colonnes":["id"],"lignes":[],"nombre":2,"plafondAtteint":false}],"messages":[{"debut":0,"texte":"SELECT id FROM exemple","modifications":0,"dureeMs":1,"fin":"2026-12-17T10:00:00+01:00"}],"transaction":false,"acces":0,"dureeMs":1}
+```
+
+- Les paquets contiennent au plus 512 lignes. Une taille de 262 144 caractères ou une durée de 80 ms peut déclencher un envoi plus tôt, après lecture d’une ligne. Les jeux sont numérotés à partir de zéro. Un jeu vide figure uniquement dans le bilan terminal.
+- Le bilan fournit les totaux des jeux terminés et les messages des instructions. Conservez les lignes des paquets. Une interruption peut laisser un jeu partiel absent du bilan. Un flux sans bilan est incomplet. Interrogez `etat` avant de décider de la suite.
+- La lecture s’effectue sur le thread SQLite. Quatre paquets au maximum peuvent attendre l’écriture HTTP. La limite de 32 Mio de caractères est contrôlée par lot. La limite globale du format JSON historique reste inchangée. À la fin, à l’arrêt ou en cas d’erreur, SQLite finalise l’instruction. Cette finalisation ne valide pas une transaction explicite. Pour relancer, demandez `interrompre` et attendez la fin du flux précédent.
+
+### Fichiers et vues
+
+Les chemins des fichiers de requête suivent les règles locales du socle. Seuls `.sql` et `.txt` sont acceptés. La lecture détecte UTF-8, UTF-16 ou Windows-1252 selon les règles du [guide](REQUETE.md#éditeur-et-fichiers). L’écriture prépare un fichier temporaire dans le même dossier puis le déplace ou remplace la destination. Si `confirmer` vaut vrai, recueillez l’accord explicite de l’utilisateur avant de renvoyer le même contenu avec le booléen `remplacer:true`. La lecture seule de SQLite ne s’étend pas aux fichiers de texte. La limite commune de 1 Mio par POST JSON s’applique.
+
+La route `vue` utilise la connexion de base, en écriture et hors transaction. Fournissez le SELECT complet pour créer ou remplacer une vue de `main`. Pour renommer une vue, fournissez `ancien` et le nouveau `nom`. Si le serveur réclame une confirmation, affichez `dependances` puis, après accord, répétez la demande avec la `version` reçue. Le serveur compare cette valeur à `main.schema_version` dans une transaction immédiate. Une modification du schéma peut nécessiter un nouvel accord. Aucun verrou n’est conservé pendant la décision. Les citations sont recherchées dans les vues et déclencheurs persistants de `main`. Les déclencheurs attachés sont recréés. Les autres citations, y compris dans le corps des déclencheurs, doivent être vérifiées manuellement. Après réussite, relisez `/api/schema`.

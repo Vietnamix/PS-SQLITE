@@ -71,8 +71,8 @@ public sealed partial class Connexion {
         if (fin == 0) throw new ArgumentException("Aucune instruction sous le curseur.");
     }
 
-    internal string ExecuterRequete(string texte, int debut, int fin, bool courante, int plafond) {
-        if (plafond < 1 || plafond > 100000) throw new ArgumentException("Plafond hors limites.");
+    internal string ExecuterRequete(string texte, int debut, int fin, bool courante, int plafond, Action<string> envoyer = null) {
+        if (plafond < (envoyer == null ? 1 : 0) || plafond > 100000) throw new ArgumentException("Plafond hors limites.");
         if (String.IsNullOrWhiteSpace(texte) || texte.Contains("\0")) throw new ArgumentException("SQL vide ou invalide.");
         if (debut < 0 || fin < debut || fin > texte.Length) throw new ArgumentException("Sélection invalide.");
         var chrono = Stopwatch.StartNew();
@@ -115,14 +115,16 @@ public sealed partial class Connexion {
             indice = suivant;
         };
         try {
-            EcrireJeux(jeux,sql,null,null,plafond,
+            Action<int> debutInstruction =
                 delegate(int offset) {
                     depart = offset;
                     sauvegarde = jeux.Length;
                     avant = N.sqlite3_total_changes64(db);
                     mesure.Restart();
-                },
-                delegate(int suite) { bilan(suite,null); });
+                };
+            Action<int> finInstruction = delegate(int suite) { bilan(suite,null); };
+            if (envoyer == null) EcrireJeux(jeux,sql,null,null,plafond,debutInstruction,finInstruction);
+            else DiffuserJeux(jeux,sql,plafond,debutInstruction,finInstruction,envoyer);
         } catch (Exception e) {
             if (!(e is ErreurSql) && !(e is ArgumentException)) throw;
             // Une ligne ou un jeu incomplet ne doit pas invalider les résultats précédents.
@@ -134,6 +136,53 @@ public sealed partial class Connexion {
             .Append("],\"transaction\":").Append((bool)etat["transaction"] ? "true" : "false")
             .Append(",\"acces\":").Append(etat["acces"])
             .Append(",\"dureeMs\":").Append(chrono.ElapsedMilliseconds).Append('}').ToString();
+    }
+
+    // Les lignes ne sont jamais accumulées dans le bilan terminal.
+    void DiffuserJeux(StringBuilder jeux, string sql, int plafond, Action<int> avant,
+                      Action<int> apres, Action<string> envoyer) {
+        int numero = 0, taille = 0;
+        long nombre = 0;
+        string entete = null;
+        var lignes = new StringBuilder();
+        var delai = Stopwatch.StartNew();
+        Action publier = delegate {
+            VerifierAnnulation();
+            envoyer(entete + lignes + "]}");
+            lignes.Clear();
+            taille = 0;
+            delai.Restart();
+        };
+        Parcourir(sql,null,null,plafond,
+            delegate(IntPtr st,int n) {
+                if (n == 0) return;
+                string[] noms = new string[n];
+                for (int i=0;i<n;i++) noms[i] = N.PtrToStr(N.sqlite3_column_name(st,i));
+                if (numero > 0) jeux.Append(',');
+                entete = "{\"jeu\":" + numero++ + ",\"colonnes\":" + Json.Texte(noms) + ",\"lignes\":[";
+                nombre = 0;
+            },
+            delegate(IntPtr st,int n) {
+                if (taille++ > 0) lignes.Append(',');
+                lignes.Append('[');
+                for (int i=0;i<n;i++) {
+                    if (i>0) lignes.Append(',');
+                    Json.Ajouter(lignes,Colonne(st,i));
+                    if (lignes.Length > 32*1024*1024) throw new ArgumentException("Ligne trop volumineuse.");
+                }
+                lignes.Append(']');
+                nombre++;
+                if (taille >= 512 || lignes.Length >= 262144 || delai.ElapsedMilliseconds >= 80) publier();
+            },avant,delegate(int fin) {
+                // Parcourir a déjà finalisé l’instruction, même pour le dernier lot partiel.
+                if (entete != null) {
+                    if (taille > 0) publier();
+                    jeux.Append(entete).Append("],\"nombre\":").Append(nombre)
+                        .Append(",\"plafondAtteint\":").Append(plafond > 0 && nombre == plafond ? "true}" : "false}");
+                    entete = null;
+                }
+                apres(fin);
+            });
     }
 }
 }

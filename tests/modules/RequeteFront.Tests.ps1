@@ -4,7 +4,7 @@ Describe 'Fenêtres SQL avec Preact et DOM simulé' {
     It 'exerce les menus, les raccourcis, la grille, les diagnostics et les choix de fermeture' {
         $ressources=[ordered]@{}
         foreach ($route in '/icones.js','/vendor/preact.umd.js','/vendor/htm.umd.js','/textes.js',
-            '/grille.js','/registre.js','/textes/requete.js','/modules/requete.js','/application.js') {
+            '/editeur-sql.js','/grille.js','/registre.js','/textes/requete.js','/modules/requete.js','/application.js') {
             $ressources[$route]=$fichiers[$route].Texte
         }
         $json=Join-Path $TestDrive 'requete.json'
@@ -20,6 +20,7 @@ class Element {
     this.localName=tag;this.nodeType=tag?1:3;this.data=data;
     this.childNodes=[];this.dataset={}; this.className="";
     this.style={setProperty(n,v){this[n]=v}}; this.scrollTop=0;this.clientHeight=790;
+    for (const n of ["select","dragstart","drop","auxclick","dblclick","keydown","scroll"]) this["on"+n]=null;
     this.events={};this.oncontextmenu=null;this.value='';this.readOnly=false;this.disabled=false;this.hidden=false;this.onclick=null;this.oninput=null;this.onchange=null;
   }
   get children(){return this.childNodes}
@@ -75,7 +76,8 @@ global.document={body:new Element("body"),documentElement:new Element("html"),re
   createElement:n=>new Element(n),createElementNS:(_,n)=>new Element(n),createTextNode:s=>new Element(null,s)};
 global.getComputedStyle=()=>({lineHeight:"21px",getPropertyValue:()=>"22px"});
 global.ResizeObserver=class{observe(){} disconnect(){}};
-global.localStorage={getItem:()=>null,setItem(){}};
+const memoire=new Map();
+global.localStorage={getItem:k=>memoire.get(k),setItem:(k,v)=>memoire.set(k,v)};
 global.location={host:"localhost:8781"};
 const base={id:"base",nom:"été.sqlite",chemin:"D:\\été.sqlite"};
 const objet={nom:'v"ue',type:"view",nombre:1,cles:[],colonnes:[{nom:'n"om'},{nom:"taille"}]};
@@ -97,11 +99,21 @@ global.fetch=async (url,opt)=>{
   if(url==="/api/schema?id=base")return ok([objet]);
   if(url.startsWith("/api/dossier?"))return ok({chemin:"D:\\",entrees:[]});
   if(url==="/api/modules/requete/ouvrir")return ok({...base,id:"q"+(++numero)});
+  if(url.endsWith("/enregistrer"))return ok({nom:"été.sql",chemin:p.chemin,confirmer:!p.remplacer});
   if(url.endsWith("/fermer"))return ok({});
   if(url.endsWith("/interrompre")){attendre();return ok({interrompu:true});}
   if(url.endsWith("/executer")){
     const jeu={colonnes:["x"],lignes:[[42]],nombre:1};
     const m={debut:0,modifications:0,fin:"2026-01-01T10:01:02Z",dureeMs:1,texte:p.sql};
+    if(p.sql==="SELECT 2;"){
+      const texte=[{jeu:0,colonnes:["été"],lignes:[[11]]},{jeu:0,colonnes:["été"],lignes:[[22]]},
+        {jeux:[{nombre:2,lignes:[],colonnes:["été"]}],messages:[m],transaction:false,acces:0,dureeMs:3}]
+        .map(l=>JSON.stringify(l)+"\n").join("");
+      const octets=new TextEncoder().encode(texte);
+      return {ok:true,headers:{get:()=>"application/x-ndjson"},body:new ReadableStream({
+        start(c){ const i=octets.indexOf(195)+1;c.enqueue(octets.slice(0,i));c.enqueue(octets.slice(i));c.close(); }
+      })};
+    }
     if(p.sql==="durée")await new Promise(ok=>attendre=ok);
     if(p.sql==="BEGIN")transaction=true;
     if(["COMMIT","ROLLBACK"].includes(p.sql))transaction=false;
@@ -123,6 +135,7 @@ const touche=async (key,ctrlKey=true,altKey=false)=>{
   assert.equal(capture,true);
   await tour();
 };
+const geste=(el,type,props={})=>el.events[type].call(el,{type,target:el,currentTarget:el,preventDefault(){},...props});
 const saisir=(zone,texte)=>{
   zone.value=texte;
   zone.events.input.call(zone,{type:"input",target:zone,currentTarget:zone});
@@ -144,10 +157,18 @@ const menu=async (element,texte)=>{
   await presence();
   await ecoute.visibilitychange();
   assert.equal(appels.filter(a=>a.url==="/api/presence").length,3);
+  assert.deepEqual(EditeurSQL.jetons("SELECT sum(x), 'l''été', 2 -- fin").filter(j=>j.classe).map(j=>j.classe),
+    ["mot","fonction","operateur","identifiant","operateur","operateur","chaine","operateur","nombre","commentaire"]);
+  assert.equal(EditeurSQL.jetons('"SELECT"')[0].classe,"identifiant");
+  assert.equal(creerEditeur("SQL").rendre(true).props.children[1].props.children[1].props.readOnly,true);
   const premier="Sélectionner les 1 000 premières lignes";
   await menu(root.querySelector(".arbre").querySelectorAll("button")[1],premier);
   assert.equal(appels.at(-1).sql,'SELECT "n""om", "taille"\nFROM "main"."v""ue"\nLIMIT 1000;');
   assert.equal(appels.at(-1).onglet,"q1");
+  assert.equal(appels.at(-1).flux,true);
+  assert.equal(appels.at(-1).plafond,undefined);
+  assert.equal(actif().querySelector(".sql-gouttiere").textContent,"1\n2\n3");
+  assert.equal(actif().querySelector(".sql-mot").textContent,"SELECT");
   assert.equal(actif().querySelector("textarea").value,appels.at(-1).sql);
   assert.equal(actif().querySelectorAll(".grille").length,2);
   assert.match(actif().textContent,/42/);
@@ -162,11 +183,25 @@ const menu=async (element,texte)=>{
   await touche("n");await touche("N",true,true);
   assert.equal(root.querySelectorAll("textarea").length,5);
   const zone=actif().querySelector("textarea");
+  saisir(zone,"/* début\nfin */ SELECT 'test';\n"+"SELECT 1;\n".repeat(5000));
+  assert.equal(actif().querySelectorAll(".sql-commentaire").length,2);
+  assert.ok(actif().querySelectorAll(".sql-mot").length<60);
+  zone.scrollTop=4999*21;geste(zone,"scroll");
+  assert.match(actif().querySelector(".sql-gouttiere").textContent,/5003/);
+  zone.scrollTop=0;
   saisir(zone,"SELECT 1; SELECT 2;");
   assert.match(root.querySelector(".onglets-docs").textContent,/Requête 5 · été.sqlite\*/);
+  assert.equal(bouton("Exécuter la sélection",actif()).disabled,true);
   zone.setSelectionRange(10,19);
+  geste(zone,"select");
+  assert.equal(bouton("Exécuter la sélection",actif()).disabled,false);
+  bouton("Exécuter la sélection",actif()).click();await tour();
+  assert.equal(appels.at(-1).sql,"SELECT 2;");
+  assert.match(actif().querySelector(".grille").textContent,/été.*11.*22/);
+  assert.equal(actif().querySelector(".sql-numero").textContent,"1");
   await touche("F5",false);
   assert.equal(appels.at(-1).onglet,"q5");
+  assert.equal(appels.at(-1).sql,"SELECT 2;");
   assert.equal(appels.at(-1).debut,10);
   assert.equal(appels.at(-1).fin,19);
   zone.setSelectionRange(11,11);
@@ -184,6 +219,7 @@ const menu=async (element,texte)=>{
   saisir(zone,"durée");
   await touche("F5",false);
   assert.ok(zone.readOnly);
+  assert.equal(root.querySelectorAll(".rotation-sql").length,2);
   assert.ok(actif().querySelectorAll("*").some(e=>e.role==="timer"));
   bouton("Arrêter",actif()).click();await tour();
   assert.equal(appels.at(-1).url,"/api/modules/requete/interrompre");
@@ -222,6 +258,48 @@ const menu=async (element,texte)=>{
   bouton("Quitter");
   root.querySelector(".accueil").querySelectorAll("button").find(b=>b.textContent.includes("été.sqlite")).click();await tour();
   await touche("n");
+  await touche("s");
+  const choisir=document.getElementById("choix-fichier");
+  assert.ok(choisir.open);
+  saisir(choisir.querySelector("input"),"été.sql");
+  global.confirm=()=>true;
+  bouton("Enregistrer",choisir).click();await tour();
+  assert.equal(appels.at(-1).chemin,"D:\\été.sql");
+  assert.equal(appels.at(-1).remplacer,true);
+  const onglets=()=>root.querySelectorAll(".onglet-doc").slice(1);
+  assert.equal(onglets()[0].querySelector(".nom").textContent,"été.sql");
+  saisir(actif().querySelector("textarea"),"SELECT 7");
+  assert.match(onglets()[0].textContent,/été.sql\*/);
+  await touche("s");
+  assert.doesNotMatch(onglets()[0].textContent,/\*/);
+  global.prompt=()=>"Calcul été";
+  await menu(onglets()[0],"Renommer…");
+  assert.equal(onglets()[0].querySelector(".nom").textContent,"Calcul été");
+  const sep=actif().querySelector(".req-separateur");
+  geste(sep,"keydown",{key:"ArrowDown"});
+  assert.equal(sep["aria-valuenow"],45);
+  await touche("n");await touche("n");
+  assert.equal(actif().querySelector(".req-separateur")["aria-valuenow"],40);
+  geste(onglets()[0],"dragstart",{dataTransfer:{setData(){}}});
+  geste(onglets()[1],"drop");
+  assert.equal(onglets()[1].querySelector(".nom").textContent,"Calcul été");
+  const reglages=root.querySelector(".reglages-contenu");
+  const modifier=(el,valeur)=>{el.value=valeur;geste(el,"change")};
+  modifier(reglages.querySelector("select"),"1");
+  modifier(reglages.querySelector("input"),"248");
+  modifier(reglages.querySelectorAll("select")[1],"1");
+  assert.deepEqual(JSON.parse(memoire.get("psql.onglets")),{compact:true,largeur:248,gauche:true});
+  assert.match(root.querySelector(".onglets-docs").className,/compacts/);
+  assert.match(onglets()[0].className,/croix-gauche/);
+  await menu(onglets()[1],"Fermer à droite");
+  assert.equal(onglets().length,2);
+  await menu(onglets()[1],"Fermer les autres");
+  assert.equal(onglets().length,1);
+  assert.equal(onglets()[0].querySelector(".nom").textContent,"Calcul été");
+  assert.equal(actif().querySelector(".req-separateur")["aria-valuenow"],45);
+  await touche("n");
+  geste(onglets()[1],"auxclick",{button:1});await tour();
+  assert.equal(onglets().length,1);
   saisir(actif().querySelector("textarea"),"BEGIN");await touche("e");
   await fermer("Quitter","Valider");
   assert.equal(appels.at(-2).sql,"COMMIT");

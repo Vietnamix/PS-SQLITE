@@ -8,7 +8,7 @@ class Grille extends preact.Component {
     if (avant.jeu !== this.props.jeu || avant.edition !== this.props.edition) {
       this.grille.liberer();
       this.componentDidMount();
-    }
+    } else if (avant.nombre !== this.props.nombre) this.grille.afficher();
   }
   componentWillUnmount() { this.grille.liberer(); }
   render() { return preact.h("div", {class:"grille-hote"}); }
@@ -71,8 +71,8 @@ function creerGrille({colonnes, lignes}, edition) {
     const premiere = Math.floor(conteneur.scrollTop/hauteur);
     const debut = Math.max(0,premiere-6);
     const fin = Math.min(lignes.length,debut+Math.ceil(conteneur.clientHeight/hauteur)+14);
-    if (precedent === debut+"/"+fin) return;
-    precedent = debut+"/"+fin;
+    if (precedent === debut+"/"+fin+"/"+lignes.length) return;
+    precedent = debut+"/"+fin+"/"+lignes.length;
     controle?.avantRendu();
     corps.replaceChildren();
     espace(debut);
@@ -107,7 +107,7 @@ function creerGrille({colonnes, lignes}, edition) {
   const observateur = new ResizeObserver(afficher);
   observateur.observe(conteneur);
   afficher();
-  return {element:conteneur, liberer:() => { observateur.disconnect(); controle?.liberer(); }};
+  return {element:conteneur, afficher, liberer:() => { observateur.disconnect(); controle?.liberer(); }};
 }
 
 // Option explicite. Le document conserve les valeurs et décide si une ligne peut être quittée.

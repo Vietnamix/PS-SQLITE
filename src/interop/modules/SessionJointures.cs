@@ -4,6 +4,33 @@ using System.Collections.Generic;
 using System.IO;
 
 public sealed partial class Session {
+    string comptage;
+    volatile bool arretComptage;
+
+    public System.Threading.Tasks.Task<string> LancerComptageJointures(string jeton, string gauche,
+            string droite, string[] clesG, string[] clesD) {
+        Guid id;
+        if (!Guid.TryParseExact(jeton,"D",out id)) throw new ArgumentException("Identifiant de comptage invalide.");
+        lock (verrou) {
+            // Ne pas placer le contrôle derrière une requête de durée inconnue.
+            if (travaux != 0) throw new InvalidOperationException("Session occupée. Réessayez après l’exécution.");
+            comptage = jeton;
+            arretComptage = false;
+            return Planifier(c => {
+                try { return c.CompterJointure(gauche,droite,clesG,clesD,() => arretComptage); }
+                finally { lock (verrou) comptage = null; }
+            });
+        }
+    }
+
+    public bool ArreterComptageJointures(string jeton) {
+        lock (verrou) {
+            if (jeton == null || comptage != jeton) return false;
+            arretComptage = true;
+            return true;
+        }
+    }
+
     sealed class TicketJointures {
         internal readonly DateTime Expiration = DateTime.UtcNow.AddMinutes(2);
         internal readonly ExportCsvJointures Export;

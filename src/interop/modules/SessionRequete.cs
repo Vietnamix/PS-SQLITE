@@ -1,6 +1,9 @@
 namespace PsSqlite {
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 
 public sealed partial class Session {
@@ -57,6 +60,32 @@ public sealed partial class Session {
 
     public Task<string> LancerRequete(string sql, int debut, int fin, bool courante, int plafond) {
         return Planifier(c => c.ExecuterRequete(sql,debut,fin,courante,plafond));
+    }
+
+    // Le thread SQLite peut finaliser indépendamment des dernières écritures HTTP.
+    // La file bornée évite d’accumuler les données d’un navigateur lent.
+    public void DiffuserRequete(string sql, int debut, int fin, bool courante, int plafond, Stream sortie) {
+        using (var lots = new BlockingCollection<string>(4)) {
+            var travail = Planifier(c => c.ExecuterRequete(sql,debut,fin,courante,plafond,delegate(string paquet) {
+                while (!lots.TryAdd(paquet,50)) c.VerifierAnnulation();
+            }));
+            var termine = travail.ContinueWith(delegate(Task<string> t) { lots.CompleteAdding(); },
+                                 TaskContinuationOptions.ExecuteSynchronously);
+            Action<string> ecrire = delegate(string paquet) {
+                byte[] octets = Encoding.UTF8.GetBytes(paquet + "\n");
+                sortie.Write(octets,0,octets.Length);
+                sortie.Flush();
+            };
+            try {
+                foreach (string lot in lots.GetConsumingEnumerable()) ecrire(lot);
+                ecrire(travail.GetAwaiter().GetResult());
+            } finally {
+                if (!travail.IsCompleted) {
+                    Interrompre();
+                }
+                termine.GetAwaiter().GetResult();
+            }
+        }
     }
 
     public string EtatRequete() {

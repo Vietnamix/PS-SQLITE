@@ -1,0 +1,41 @@
+.sql-couleurs {
+  --sql-mot:#0000FF; --sql-chaine:#FF0000; --sql-commentaire:#008000;
+  --sql-fonction:#FF00FF; --sql-operateur:#808080; --sql-texte:#000;
+  font:14px/21px var(--police-code); font-variant-ligatures:none;
+  color:var(--sql-texte); background:var(--fond-surface); tab-size:4;
+}
+[data-theme="sombre"] .sql-couleurs {
+  --sql-mot:#83baff; --sql-chaine:#ff948b; --sql-commentaire:#94d783;
+  --sql-fonction:#ff91f8; --sql-operateur:#b1bcc8; --sql-texte:#f2f6fb;
+}
+.sql-couleurs .sql-nombre,.sql-couleurs .sql-identifiant { color:var(--sql-texte); }
+.sql-mot { color:var(--sql-mot); }
+.sql-chaine { color:var(--sql-chaine); }
+.sql-commentaire { color:var(--sql-commentaire); }
+.sql-fonction { color:var(--sql-fonction); }
+.sql-operateur { color:var(--sql-operateur); }
+.sql-editeur { display:flex; flex:1; min-height:0; min-width:0; }
+.sql-gouttiere,.sql-texte { position:relative; overflow:hidden; }
+.sql-gouttiere { width:calc(var(--chiffres) * 1ch + 24px); background:var(--fond-panneau); border-right:1px solid var(--bord); }
+.sql-gouttiere>div,.sql-numero { color:var(--texte-2); text-align:right; user-select:none; }
+.sql-gouttiere>div { position:absolute; right:10px; white-space:pre; padding-top:10px; }
+.sql-texte { flex:1; }
+.sql-miroir,.sql-texte textarea {
+  position:absolute; white-space:pre; font:inherit; font-variant-ligatures:none; tab-size:inherit;
+  margin:0; padding:10px 12px; border:0; text-align:left; direction:ltr;
+}
+.sql-miroir { pointer-events:none; user-select:none; }
+.sql-miroir>div { height:21px; }
+.sql-texte textarea {
+  inset:0; width:100%; height:100%; resize:none; overflow:auto;
+  color:transparent; caret-color:var(--sql-texte); background:transparent;
+}
+.sql-texte textarea::selection { color:HighlightText; background:Highlight; }
+.sql-texte textarea::placeholder { color:var(--texte-3); }
+.sql-texte textarea:focus-visible { outline-offset:-2px; }
+.sql-extrait { font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.sql-numero { display:inline-block; min-width:5ch; margin-right:1ch; padding-right:1ch; border-right:1px solid var(--bord); }
+@media (forced-colors:active) {
+  .sql-miroir { display:none; }
+  .sql-texte textarea { color:CanvasText; }
+}

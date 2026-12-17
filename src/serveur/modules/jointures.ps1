@@ -2,6 +2,28 @@
     Send-PsSqlite 200 ([PsSqlite.Connexion]::CapacitesJointures())
 }
 
+Register-PsSqliteRoute POST '/api/modules/jointures/compter' {
+    $s = $null
+    if (!$Etat.Sessions.TryGetValue([string]$corps.id,[ref]$s)) {
+        Write-PsSqliteErreur 404 'Session introuvable.'
+        return
+    }
+    if ($corps.jeton -isnot [string]) { throw 'Identifiant de comptage attendu.' }
+    if ($corps.arreter -is [bool] -and $corps.arreter) {
+        Send-PsSqlite 200 ([PsSqlite.Json]::Texte(@{interrompu=$s.ArreterComptageJointures($corps.jeton)}))
+        return
+    }
+    if ($corps.paires -isnot [array] -or !$corps.paires.Count) { throw 'Paires de colonnes attendues.' }
+    foreach ($element in @($corps) + $corps.paires) {
+        if ($element.gauche -isnot [string] -or $element.droite -isnot [string]) {
+            throw 'Noms des tables ou colonnes invalides.'
+        }
+    }
+    $tache = $s.LancerComptageJointures($corps.jeton,$corps.gauche,$corps.droite,
+        [string[]]$corps.paires.gauche,[string[]]$corps.paires.droite)
+    Send-PsSqlite 200 ($tache.GetAwaiter().GetResult())
+}
+
 Register-PsSqliteRoute POST '/api/modules/jointures/export' {
     $s = $null
     if (!$Etat.Sessions.TryGetValue([string]$corps.id,[ref]$s)) {

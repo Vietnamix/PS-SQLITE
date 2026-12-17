@@ -19,7 +19,27 @@ function memoriser(liste) {
   try { localStorage.setItem("psql.recents",JSON.stringify(recents)); } catch {}
 }
 
-async function api(route, objet, binaire=false) {
+async function lireFlux(rep,recevoir) {
+  const lecteur=rep.body.getReader(), decodeur=new TextDecoder();
+  let reste="",bilan;
+  try {
+    while (true) {
+      const {value,done}=await lecteur.read();
+      reste+=decodeur.decode(value,{stream:!done});
+      const lignes=reste.split("\n");
+      reste=lignes.pop();
+      for (const ligne of lignes) {
+        const paquet=JSON.parse(ligne);
+        if (paquet.messages) bilan=paquet;
+        else recevoir(paquet);
+      }
+      if (done) break;
+    }
+    if (!bilan || reste.trim()) throw Error(T.inaccessible);
+    return bilan;
+  } finally { lecteur.cancel().catch(()=>{}); }
+}
+async function api(route, objet, binaire=false, recevoir) {
   let rep, contenu;
   try {
     rep = await fetch("/api/"+route, objet !== undefined ? {
@@ -27,6 +47,8 @@ async function api(route, objet, binaire=false) {
       headers:{"Content-Type":binaire ? "application/octet-stream" : "application/json"},
       body:binaire ? objet : JSON.stringify(objet)
     } : undefined);
+    if (rep.ok && recevoir && rep.headers?.get("content-type")?.includes("application/x-ndjson"))
+      return await lireFlux(rep,recevoir);
     contenu = await rep.json();
   } catch { throw Error(T.inaccessible); }
   if (!rep.ok) {
@@ -64,6 +86,7 @@ function ouvrirDocument(module, type, options, session) {
   }
   documentActif=doc.id;
   rendre();
+  montrerOnglet(doc.id);
   return doc.id;
 }
 function etatDocument(doc) {
@@ -132,6 +155,10 @@ function contexteModule(module, cible={session:active}, doc) {
   const id=session?.id;
   return {capacites:cap,schema:session?.id===active?.id ? schema : [],...cible,
     h,html,Grille,api,choisirFichier,actualiserDocument:rendre,
+    titreDocument:(id,titre)=>{
+      const cible=documents.find(d=>d.id===id && d.module===module);
+      if (cible && !cible.renomme) { cible.titre=titre; rendre(); }
+    },
     activerSession:async()=>{ if (active!==session) await choisir(session); },
     estActive:()=>active===session,
     disponible:()=>!fermeture && !attente && sessions.includes(session),
@@ -165,7 +192,9 @@ function actionsModules(emplacement,cible) {
   });
 }
 function ouvrirMenu(e,cible) {
-  const actions=actionsModules("menuContextuel",cible);
+  afficherMenu(e,actionsModules("menuContextuel",cible));
+}
+function afficherMenu(e,actions) {
   if (!actions.length) return;
   e.preventDefault();
   const ancre=e.currentTarget, limites=ancre.getBoundingClientRect();
@@ -186,6 +215,8 @@ function fermerMenu(rendreFocus=false) {
   if (rendreFocus) ancre.focus();
 }
 document.addEventListener("pointerdown",e=>{
+  const reglages=document.querySelector?.(".reglages-onglets[open]");
+  if (reglages && !reglages.contains(e.target)) reglages.open=false;
   if (menu && !e.target.closest("#menu-modules")) fermerMenu();
 });
 document.addEventListener("keydown",e=>{
@@ -223,10 +254,10 @@ async function naviguer(p) {
   chemin="";
   rendre();
 }
-function choisirFichier({type="bases",titre=T.choisirFichier,chemin=""}={}) {
+function choisirFichier({type="bases",titre=T.choisirFichier,chemin="",mode="ouvrir",nom=""}={}) {
   if (choixFichier) return Promise.resolve(null);
   return new Promise(resoudre=>{
-    const choix={type,titre,resoudre,ancre:document.activeElement};
+    const choix={type,titre,resoudre,nom,enregistrer:mode==="enregistrer",ancre:document.activeElement};
     choixFichier=choix;
     rendre();
     document.getElementById("choix-fichier").showModal();
@@ -388,7 +419,19 @@ function Parcours({dossier,selection,naviguer,selectionner,valider,entreeValide=
 }
 
 function ChoixFichier(choix) {
-  const valider=p=>{ if (!choix.attente) terminerChoix(p); };
+  const valider=p=>{
+    if (choix.attente || !choix.dossier) return;
+    if (choix.enregistrer && !p) {
+      const nom=choix.nom.trim();
+      if (!nom || /[\\/:*?"<>|]/.test(nom) || /^\.+$/.test(nom)) {
+        choix.erreur=T.nomInvalide;
+        rendre();
+        return;
+      }
+      p=choix.dossier.chemin.replace(/[\\/]?$/,"\\")+nom;
+    }
+    if (p) terminerChoix(p);
+  };
   return h("dialog",{id:"choix-fichier",class:"modale choix-fichier","aria-labelledby":"titre-choix-fichier",
     onCancel:e=>{e.preventDefault();terminerChoix();}},
     div("modale-entete",h("h2",{id:"titre-choix-fichier"},choix.titre)),
@@ -397,12 +440,15 @@ function ChoixFichier(choix) {
         iconeFichier:choix.type==="bases" ? "base" : "fichier",
         messageVide:choix.attente ? T.charger : choix.dossier ? T.aucunFichierChoix : "",
         naviguer:(chemin,ancre)=>naviguerChoix(choix,[{chemin}],ancre),
-        selectionner:p=>{ if (!choix.attente) { choix.selection=p; rendre(); } },valider}),
+        selectionner:p=>{ if (!choix.attente) { choix.selection=p; choix.nom=p.split("\\").pop(); rendre(); } },valider}),
+      choix.enregistrer && h("label",{class:"ligne"},T.nomFichier,
+        h("input",{class:"saisie",value:choix.nom,onInput:e=>{ choix.nom=e.currentTarget.value; rendre(); },
+          onKeyDown:e=>{ if (e.key==="Enter") { e.preventDefault(); valider(); } }})),
       choix.erreur && h("div",{role:"alert"},choix.erreur)),
     div("modale-pied",
       h("button",{type:"button",class:"btn",autoFocus:true,onClick:()=>terminerChoix()},T.annulerChoix),
-      h("button",{type:"button",class:"btn btn-principal",disabled:!choix.selection||choix.attente,
-        onClick:()=>valider(choix.selection)},T.ouvrirAction)));
+      h("button",{type:"button",class:"btn btn-principal",disabled:!(choix.enregistrer?choix.nom.trim():choix.selection)||choix.attente,
+        onClick:()=>valider(choix.enregistrer?null:choix.selection)},choix.enregistrer?T.enregistrer:T.ouvrirAction)));
 }
 
 function Accueil() {
@@ -452,8 +498,72 @@ function Travail() {
     div("vide",T.choisir));
 }
 
+const preferences={compact:false,largeur:215,gauche:false};
+try {
+  const p=JSON.parse(localStorage.getItem("psql.onglets"));
+  if (p) {
+    preferences.compact=p.compact===true;
+    preferences.gauche=p.gauche===true;
+    if (Number.isInteger(p.largeur) && p.largeur>=120 && p.largeur<=420) preferences.largeur=p.largeur;
+  }
+} catch {}
+function montrerOnglet(id) {
+  document.getElementById("onglet-"+(id??"socle"))?.scrollIntoView?.({block:"nearest",inline:"nearest"});
+}
+function reglerOnglets(cle,valeur) {
+  preferences[cle]=valeur;
+  try { localStorage.setItem("psql.onglets",JSON.stringify(preferences)); } catch {}
+  rendre();
+  montrerOnglet(documentActif);
+}
+function renommerOnglet(doc) {
+  if (fermeture) return;
+  const titre=window.prompt(T.titreOnglet,doc.titre)?.trim();
+  if (!titre) return;
+  doc.titre=titre;
+  doc.renomme=true;
+  doc.definition.renommer?.(doc.donnees,titre);
+  rendre();
+}
+function menuOnglet(e,doc) {
+  const autres=documents.filter(d=>d!==doc);
+  const droite=documents.slice(documents.indexOf(doc)+1);
+  const item=(libelle,executer,bloque=false)=>({a:{libelle,executer,desactive:()=>fermeture||bloque}});
+  afficherMenu(e,[item(T.renommer,()=>renommerOnglet(doc)),
+    item(T.fermerTab,()=>fermerDocument(doc.id)),
+    item(T.autres,()=>fermerDocuments(autres),!autres.length),
+    item(T.droite,()=>fermerDocuments(droite),!droite.length)]);
+}
+let deplace=null;
+function gestesOnglet(doc) {
+  return {
+    draggable:true,
+    onContextMenu:e=>menuOnglet(e,doc),
+    onAuxClick:action(e=>{ if (e.button===1) { e.preventDefault(); return fermerDocument(doc.id); } }),
+    onMouseDown:e=>{ if (e.button===1) e.preventDefault(); },
+    onDragStart:e=>{
+      deplace=doc;
+      e.dataTransfer.effectAllowed="move";
+      e.dataTransfer.setData("application/x-ps-sqlite-onglet",String(doc.id));
+    },
+    onDragEnd:()=>{ deplace=null; },
+    onDragOver:e=>{ if (deplace && !fermeture) { e.preventDefault(); e.dataTransfer.dropEffect="move"; } },
+    onDrop:e=>{
+      if (!deplace || fermeture || !documents.includes(deplace)) return;
+      e.preventDefault();
+      const indice=documents.indexOf(doc);
+      documents.splice(documents.indexOf(deplace),1);
+      documents.splice(indice,0,deplace);
+      deplace=null;
+      rendre();
+      montrerOnglet(doc.id);
+    }
+  };
+}
 function Onglets() {
-  const onglet=(id,icone,nom,doc,etat={})=>h("div",{key:id ?? "socle",class:"onglet-doc"+(id===documentActif?" actif":"")},
+  const onglet=(id,icone,nom,doc,etat={})=>h("div",{key:id ?? "socle",
+    class:"onglet-doc"+(id===documentActif?" actif":"")+(preferences.gauche?" croix-gauche":""),
+    ...(doc?gestesOnglet(doc):{})},
     h("button",{type:"button",role:"tab",id:"onglet-"+(id ?? "socle"),"aria-selected":id===documentActif,
       "aria-controls":"document-"+(id ?? "socle"),class:"onglet-selection",
       title:nom,onClick:action(async()=>{
@@ -461,12 +571,26 @@ function Onglets() {
         if (doc?.session && doc.session!==active) await choisir(doc.session);
         documentActif=id;
         rendre();
-      })},ic(icone),etat.transaction && h("span",{class:"pastille-transaction",title:etat.transaction,"aria-label":etat.transaction}),
-      h("span",{class:"nom"},nom),etat.modifie && "*"),
+        montrerOnglet(id);
+      })},etat.execution?h("span",{key:"execution",class:"rotation-sql",title:etat.execution,"aria-label":etat.execution}):ic(icone),
+      etat.transaction && h("span",{class:"pastille-transaction",title:etat.transaction,"aria-label":etat.transaction}),
+      h("span",{class:"nom",onDblClick:doc?()=>renommerOnglet(doc):undefined},nom),etat.modifie && "*"),
     doc && btn("fermer",T.fermerOnglet+" "+nom,()=>fermerDocument(id),"btn-icone btn-petit"));
-  return h("div",{class:"onglets-docs",role:"tablist","aria-label":T.documents},
-    onglet(null,active?"grille":"accueil",active?T.espace:T.accueil,false),
-    documents.map(d=>onglet(d.id,d.definition.icone || "grille",d.titre,d,etatDocument(d))));
+  const choix=(libelle,cle,a,b)=>h("label",null,libelle,
+    h("select",{class:"saisie",value:preferences[cle]?"1":"0",onChange:e=>reglerOnglets(cle,e.currentTarget.value==="1")},
+      h("option",{value:"0"},a),h("option",{value:"1"},b)));
+  return div("barre-documents",
+    h("div",{class:"onglets-docs"+(preferences.compact?" compacts":""),role:"tablist","aria-label":T.documents,
+      style:{"--largeur-onglet":preferences.largeur+"px"}},
+      onglet(null,active?"grille":"accueil",active?T.espace:T.accueil,false),
+      documents.map(d=>onglet(d.id,d.definition.icone || "grille",d.titre,d,etatDocument(d)))),
+    h("details",{class:"reglages-onglets"},
+      h("summary",{title:T.reglagesOnglets,"aria-label":T.reglagesOnglets},"⚙"),
+      div("reglages-contenu",h("strong",null,T.reglagesOnglets),
+        choix(T.tailleOnglets,"compact",T.normale,T.compacte),
+        h("label",null,T.largeur,h("input",{class:"saisie",type:"number",min:120,max:420,value:preferences.largeur,
+          onChange:e=>reglerOnglets("largeur",Math.min(420,Math.max(120,Math.round(Number(e.currentTarget.value)))))})),
+        choix(T.croix,"gauche",T.aDroite,T.aGauche))));
 }
 
 function rendre() {
@@ -529,6 +653,7 @@ action(async()=>{
   signalerPresence();
   [cap,sessions]=await Promise.all([api("capacites"),api("sessions")]);
   ro=cap.lectureSeule;
+  if (typeof EditeurSQL!=="undefined") EditeurSQL.completer(cap.function_list);
   if (sessions.length) memoriser([...new Set([...sessions.map(s=>s.chemin),...recents])].slice(0,10));
   await (sessions.length ? choisir(sessions[0]) : accueil());
 })();

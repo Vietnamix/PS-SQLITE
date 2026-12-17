@@ -8,34 +8,13 @@
   const modifie=d=>d.editeur.texte()!==d.initial;
   let numero=0;
 
-  // Toute dépendance à la zone de texte reste dans cet adaptateur.
-  function creerEditeur(initial,changer) {
-    let zone, texte=initial;
-    const attacher=element=>{ zone=element; };
-    return {
-      texte:()=>texte,
-      definir:valeur=>{ texte=valeur; zone.value=valeur; },
-      selection:()=>({debut:zone.selectionStart,fin:zone.selectionEnd}),
-      position:()=>zone.selectionDirection==="backward" ? zone.selectionStart : zone.selectionEnd,
-      aller(position) {
-        zone.focus();
-        zone.setSelectionRange(position,position);
-        const ligne=texte.slice(0,position).split("\n").length-1;
-        zone.scrollTop=Math.max(0,ligne*parseFloat(getComputedStyle(zone).lineHeight)-zone.clientHeight/2);
-      },
-      rendre:lecture=>h("textarea",{ref:attacher,class:"req-sql",value:texte,readOnly:lecture,
-        wrap:"off",spellcheck:false,"aria-label":t.editeur,placeholder:t.aide,
-        onInput:e=>{ texte=e.currentTarget.value; changer(); }})
-    };
-  }
-
   function transaction(d) {
     if (!d.transaction) return "";
     const mode=[null,t.lecture,t.ecriture][d.acces];
     return t.transaction+(mode ? " ("+mode+")" : "");
   }
   function etat(d) {
-    return {modifie:modifie(d),transaction:transaction(d),
+    return {modifie:modifie(d),execution:d.occupe?t.execution:"",transaction:transaction(d),
       avertir:modifie(d)||d.transaction||d.occupe||d.incertain,
       statut:d.incertain?t.incertain:transaction(d)||t.automatique,
       duree:d.bilan?.dureeMs,lignes:d.bilan?.jeux.reduce((n,j)=>n+j.nombre,0)};
@@ -54,25 +33,50 @@
     d.actualiser();
   }
   async function arreter(d) {
-    try { await appel(d,"interrompre"); }
-    catch (e) { d.erreur=e.message; d.actualiser(); }
+    if (!d.occupe) return;
+    if (!d.arret) d.arret=(async()=>{
+      try {
+        // Un clic peut précéder l’admission de la requête sur le thread SQLite.
+        while (d.occupe) {
+          const r=await appel(d,"interrompre");
+          if (r.interrompu) break;
+          await Promise.race([d.fin,new Promise(ok=>setTimeout(ok,80))]);
+        }
+        await d.fin;
+      } catch (e) { d.erreur=e.message; d.actualiser(); }
+    })();
+    await d.arret;
+    if (d.occupe && d.erreur) d.arret=null;
   }
-
+  function lot(d,paquet) {
+    const jeux=d.bilan.jeux;
+    const jeu=jeux[paquet.jeu]??={colonnes:paquet.colonnes,lignes:[],nombre:0};
+    jeu.lignes.push(...paquet.lignes);
+    jeu.nombre=jeu.lignes.length;
+    if (!d.rappel) d.rappel=setTimeout(()=>{ d.rappel=null; d.actualiser(); },50);
+  }
   async function executer(d,courante=false,commande="") {
-    if (d.occupe || (!commande && (!d.contexte.disponible() || d.incertain))) return false;
-    const sql=commande || d.editeur.texte();
-    const plafond=commande ? 1 : Number(d.plafond);
-    if (!Number.isInteger(plafond) || plafond<1 || plafond>100000 || !sql.trim()) {
+    if (d.occupe && !commande && !d.commande && !d.arret) await arreter(d);
+    if (d.occupe || d.operation || (!commande && (!d.contexte.disponible() || d.incertain))) return false;
+    const position=commande ? {} : courante ? {debut:d.editeur.position(),courante} : d.editeur.selection();
+    const selection=!courante && !commande && position.fin>position.debut;
+    const sql=commande || (selection ? d.editeur.texte().slice(position.debut,position.fin) : d.editeur.texte());
+    const plafond=commande ? 1 : d.plafond==="" ? undefined : Number(d.plafond);
+    if ((plafond!==undefined && (!Number.isInteger(plafond) || plafond<1 || plafond>100000)) || !sql.trim()) {
       d.erreur=sql.trim()?t.horsLimites:t.vide;
       d.actualiser();
       return false;
     }
-    const position=commande ? {} : courante ? {debut:d.editeur.position(),courante} : d.editeur.selection();
+    let terminer;
+    d.fin=new Promise(ok=>terminer=ok);
+    d.arret=null;
     d.occupe=true;
     d.erreur="";
-    d.bilan=null;
+    d.messages=false;
+    d.bilan={jeux:[],messages:[]};
     d.ecoule=0;
     d.commande=!!commande;
+    d.cible=commande || (courante?t.courante:selection?t.fragment:t.entier);
     const depart=performance.now();
     const minuterie=setInterval(()=>{
       d.ecoule=performance.now()-depart;
@@ -80,26 +84,50 @@
     },100);
     d.actualiser();
     try {
-      const r=await appel(d,"executer",{sql,plafond,...position});
+      const r=await d.contexte.api(route+"executer",{...d.identifiants,sql,plafond,...position,flux:true},
+        false,paquet=>lot(d,paquet));
       actualiserEtat(d,r);
-      d.bilan=r;
+      if (selection) for (const m of r.messages) {
+        m.debut+=position.debut;
+        if (m.position>=0) m.position+=position.debut;
+      }
+      let ligne=1,indice=0;
+      const source=commande || d.editeur.texte();
+      for (const m of r.messages) {
+        while (indice<m.debut) if (source[indice++]==="\n") ligne++;
+        m.ligne=ligne;
+      }
+      const recus=d.bilan.jeux;
+      r.jeux.forEach((j,i)=>{
+        if (recus[i]) Object.assign(recus[i],{plafondAtteint:j.plafondAtteint,nombre:j.nombre});
+        else recus[i]=j;
+      });
+      if (recus.length>r.jeux.length) recus.at(-1).partiel=true;
+      d.bilan={...r,jeux:recus};
       const echec=r.messages.some(m=>m.erreur);
-      d.messages=echec || !r.jeux.length;
+      d.messages=echec || !recus.length;
       return !echec;
     } catch (e) {
-      // La réponse peut avoir été perdue après l’exécution sur le serveur.
       d.erreur=e.message;
+      if (d.bilan.jeux.length) d.bilan.jeux.at(-1).partiel=true;
       d.incertain=true;
       await verifier(d);
       return false;
     } finally {
       clearInterval(minuterie);
+      clearTimeout(d.rappel);
+      d.rappel=null;
       d.occupe=false;
       d.actualiser();
+      terminer();
     }
   }
   const duree=d=>(d.ecoule/1000).toFixed(1).replace(".",",")+" "+t.seconde;
   function clavier(e,d) {
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase()==="s") {
+      if (!e.repeat) fichier(d,e.shiftKey?"sous":"enregistrer");
+      return true;
+    }
     const courante=e.ctrlKey && e.key==="Enter";
     if (e.altKey || e.shiftKey || !(courante || e.key==="F5" || (e.ctrlKey && e.key.toLowerCase()==="e"))) return false;
     if (!e.repeat) executer(d,courante);
@@ -135,7 +163,8 @@
     });
   }
   async function avantFermeture(d) {
-    if (d.occupe) throw Error(d.titre+" · "+t.travail);
+    if (d.occupe && !d.commande) await arreter(d);
+    if (d.occupe || d.operation) throw Error(d.titre+" · "+t.travail);
     if (d.incertain) await verifier(d);
     if (d.incertain) throw Error(d.titre+" · "+t.incertain);
     if (!modifie(d) && !d.transaction) return true;
@@ -160,7 +189,7 @@
     const fin=new Date(m.fin).toLocaleTimeString("fr-FR");
     const diagnostic=m.erreur && [t.erreur+" "+m.code,t.etendu+" "+m.codeEtendu,m.erreur].join(" · ");
     return h("li",{class:m.erreur?"req-echec":""},
-      h("code",null,m.texte),
+      EditeurSQL.extrait(m.texte,m.ligne),
       h("div",{class:"texte-2"},nombre(m.modifications)+" "+(m.modifications===1?t.affectee:t.affectees),
         " · "+m.dureeMs+" "+T.ms+" · "+t.fin+" "+fin),
       diagnostic && (d.commande ? h("span",null,diagnostic) :
@@ -173,42 +202,121 @@
       "aria-pressed":actif,onClick:()=>{ d.messages=!d.messages; d.actualiser(); },disabled:actif},texte);
     return [
       h("div",{class:"onglets-res"},onglet(T.resultats,!d.messages),onglet(t.messages,d.messages),
-        h("span",{class:"infos"},d.bilan.dureeMs+" "+T.ms)),
+        d.occupe ? h("span",{class:"infos req-execution"},h("span",{class:"rotation-sql"}),t.execution+" · "+d.cible,
+          h("span",{role:"timer",ref:el=>d.chrono=el},duree(d))) : h("span",{class:"infos"},d.bilan.dureeMs==null?"":d.bilan.dureeMs+" "+T.ms)),
       h("div",{class:"req-jeux",hidden:d.messages},jeux.map((j,i)=>
         h("section",{class:"req-jeu",key:i},
           h("div",{class:"req-legende"},t.jeu+" "+(i+1)+" · "+nombre(j.nombre)+" "+(j.nombre===1?T.ligne:T.lignes),
-            j.plafondAtteint && h("strong",null,T.plafond)),
-          h(d.contexte.Grille,{jeu:j})))),
+            j.partiel && h("strong",null,t.partiel),j.plafondAtteint && h("strong",null,T.plafond)),
+          h(d.contexte.Grille,{jeu:j,nombre:j.nombre})))),
       h("ol",{class:"req-messages",hidden:!d.messages},messages.length ? messages.map(m=>message(d,m)) : t.aucun)
     ];
   }
   function reglerPlafond(d,valeur) {
     d.plafond=valeur;
     const n=Number(valeur);
-    if (!d.initial || modifie(d) || !Number.isInteger(n) || n<1 || n>100000) return;
+    if (!d.genere || modifie(d) || !Number.isInteger(n) || n<1 || n>100000) return;
     // Seul le SQL généré encore intact peut suivre le plafond.
     d.initial=d.initial.replace(/LIMIT \d+;$/,"LIMIT "+n+";");
     d.editeur.definir(d.initial);
   }
+  async function modifierVue(c,ancien,sql) {
+    const nom=window.prompt(ancien?t.nouveauNom:t.nomVue,ancien||"")?.trim();
+    if (!nom || nom===ancien) return;
+    let version;
+    while (true) {
+      const r=await c.api(route+"vue",{id:c.session.id,ancien,nom,sql,version});
+      if (!r.confirmer) break;
+      const alerte=r.dependances.length ? "\n\n"+t.dependances+"\n"+r.dependances.join("\n")+"\n\n"+t.references : "";
+      if (!window.confirm((ancien?t.confirmerNom:t.remplacerVue)+" « "+(ancien||nom)+" » ?"+alerte)) return;
+      version=r.version;
+    }
+    await c.actualiserSchema();
+  }
+  async function fichier(d,mode) {
+    if (d.operation || d.occupe || !d.contexte.disponible()) return;
+    d.operation=true;
+    d.erreur="";
+    d.actualiser();
+    try {
+      if (mode==="vue") return await modifierVue(d.contexte,undefined,d.editeur.texte());
+      const ouvrir=mode==="ouvrir";
+      const chemin=mode==="enregistrer" && d.chemin || await d.contexte.choisirFichier({
+        type:"sql",mode:ouvrir?"ouvrir":"enregistrer",titre:ouvrir?t.ouvrirSql:t.sous,
+        chemin:d.chemin,nom:d.chemin?.split("\\").pop()||"Requête.sql"
+      });
+      if (!chemin) return;
+      let r;
+      if (ouvrir) {
+        if (modifie(d) && !window.confirm(t.abandonner)) return;
+        r=await appel(d,"lire-fichier",{chemin});
+        d.editeur.definir(r.texte);
+        d.editeur.aller(0);
+        d.bilan=null;
+        d.plafond="";
+      } else {
+        const texte=d.editeur.texte();
+        r=await appel(d,"enregistrer",{chemin,texte});
+        if (r.confirmer) {
+          if (!window.confirm(t.remplacerFichier+" « "+r.chemin+" » ?")) return;
+          r=await appel(d,"enregistrer",{chemin,texte,remplacer:true});
+        }
+      }
+      d.initial=d.editeur.texte();
+      d.precedent=false;
+      d.genere=false;
+      d.chemin=r.chemin;
+      if (!d.renomme) d.titre=r.nom;
+      d.contexte.titreDocument(d.doc,r.nom);
+    } catch (e) { d.erreur=e.message; }
+    finally { d.operation=false; d.actualiser(); }
+  }
+
+  function separateur(d) {
+    const regler=n=>{ d.hauteur=Math.max(15,Math.min(85,Math.round(n))); d.actualiser(); };
+    return h("div",{role:"separator",tabIndex:0,class:"req-separateur",title:t.separateur,
+      "aria-label":t.separateur,"aria-orientation":"horizontal","aria-valuenow":d.hauteur,"aria-valuemin":15,"aria-valuemax":85,
+      onKeyDown:e=>{
+        const n={ArrowUp:d.hauteur-5,ArrowDown:d.hauteur+5,Home:15,End:85}[e.key];
+        if (n!==undefined) { e.preventDefault(); regler(n); }
+      },
+      onPointerDown:e=>{
+        if (e.button!==0) return;
+        const el=e.currentTarget,zone=el.parentNode.getBoundingClientRect();
+        el.setPointerCapture(e.pointerId);
+        el.onpointermove=m=>regler((m.clientY-zone.top)*100/zone.height);
+        el.onlostpointercapture=()=>{ el.onpointermove=null; };
+      }});
+  }
   function rendre({donnees:d}) {
-    const bloque=d.occupe || !d.contexte.disponible();
+    const bloque=d.occupe || d.operation || !d.contexte.disponible();
     const bouton=(texte,fn,classe="",aide=texte,disabled=bloque)=>h("button",{
-      type:"button",class:"btn "+classe,title:aide,disabled,onClick:fn},texte);
+      type:"button",class:"btn "+classe,title:aide,disabled:!!disabled,onClick:fn},texte);
+    const lecture=d.contexte.session.lectureSeule;
     return h("section",{class:"req-fenetre"},
+      h("div",{class:"req-outils req-fichiers"},
+        bouton(T.ouvrirAction,()=>fichier(d,"ouvrir"),"",t.ouvrirSql),
+        bouton(T.enregistrer,()=>fichier(d,"enregistrer"),"",t.sauver),
+        bouton(t.sous,()=>fichier(d,"sous")),
+        bouton(t.vue,()=>fichier(d,"vue"),"",lecture?t.lectureSeule:t.vue,bloque||lecture),
+        lecture && h("span",{class:"texte-2"},t.lectureSeule),
+        d.chemin && h("span",{class:"tronque",title:d.chemin},d.chemin)),
       h("div",{class:"req-outils"},
         bouton(t.executer,()=>executer(d),"btn-principal",t.selection,bloque||d.incertain),
+        bouton(t.executerSelection,()=>{ const {debut,fin}=d.editeur.selection(); if (fin>debut) executer(d); },"",t.selection,bloque||d.incertain||!d.selection),
         bouton(t.courante,()=>executer(d,true),"",t.sousCurseur,bloque||d.incertain),
-        d.occupe && [bouton(t.arreter,()=>arreter(d),"btn-arreter",t.arreter,false),
-          h("span",{role:"timer",ref:el=>d.chrono=el,title:t.execution},duree(d))],
+        d.occupe && bouton(t.arreter,()=>arreter(d),"btn-arreter",t.arreter,false),
         d.transaction && !d.incertain && [
           bouton(t.valider,()=>executer(d,false,"COMMIT")),
           bouton(t.annuler,()=>executer(d,false,"ROLLBACK"),"btn-danger")],
         d.incertain && bouton(t.verifier,()=>verifier(d)),
+        h("span",{class:"req-portee"},"F5 · "+(d.selection?t.fragment:t.entier)),
         h("label",null,t.plafond,h("input",{class:"saisie",type:"number",min:1,max:100000,value:d.plafond,
-          disabled:bloque,onInput:e=>reglerPlafond(d,e.currentTarget.value)}))),
-      d.editeur.rendre(bloque),
+          placeholder:t.illimite,disabled:!!bloque,onInput:e=>reglerPlafond(d,e.currentTarget.value)}))),
       d.erreur && h("div",{role:"alert",class:"req-echec"},d.erreur),
-      d.bilan ? resultats(d) : h("div",{class:"req-aide"},d.occupe?t.execution:t.disposition));
+      h("div",{class:"req-zones",style:{"--hauteur-sql":d.hauteur+"%"}},
+        d.editeur.rendre(bloque),separateur(d),
+        h("div",{class:"req-sortie"},d.bilan ? resultats(d) : h("div",{class:"req-aide"},t.disposition))));
   }
 
   async function ouvrir(contexte,objet) {
@@ -225,19 +333,20 @@
     }
     const titre=t.titre+" "+(++numero)+" · "+onglet.nom;
     const initial=objet ? "SELECT "+objet.colonnes.map(c=>citer(c.nom)).join(", ")+'\nFROM "main".'+citer(objet.nom)+"\nLIMIT 1000;" : "";
-    const d={contexte,actualiser:contexte.actualiserDocument,identifiants,titre,initial,plafond:1000};
-    let precedent=false;
+    const d={contexte,actualiser:contexte.actualiserDocument,identifiants,titre,initial,plafond:"",genere:!!objet,hauteur:40};
     d.editeur=creerEditeur(initial,()=>{
       // Ne pas reconstruire l’explorateur et les grilles à chaque frappe.
       const changement=modifie(d);
-      if (changement!==precedent || d.erreur) {
-        precedent=changement;
+      if (changement!==d.precedent || d.erreur) {
+        d.precedent=changement;
         d.erreur="";
         d.actualiser();
       }
-    });
-    const doc=contexte.ouvrirDocument("sql",{id:onglet.id,titre,donnees:d});
-    document.getElementById("onglet-"+doc)?.scrollIntoView?.({block:"nearest",inline:"nearest"});
+    },{libelle:t.editeur,aide:t.aide,selection:({debut,fin})=>{
+      const active=fin>debut;
+      if (active!==d.selection) { d.selection=active; d.actualiser(); }
+    }});
+    d.doc=contexte.ouvrirDocument("sql",{id:onglet.id,titre,donnees:d});
     d.editeur.aller(0);
     if (objet) await executer(d);
   }
@@ -248,8 +357,10 @@
   PSModules.enregistrer("requete",{
     barreOutils:[nouvelle,{...premieres,visible:c=>!!c.session}],
     menuContextuel:[{...nouvelle,visible:c=>!!c.session && !c.objet},
+      {libelle:T.renommer,visible:c=>!c.colonne && c.objet?.type==="view",
+        desactive:c=>c.session.lectureSeule||!c.disponible(),executer:c=>modifierVue(c,c.objet.nom)},
       {...premieres,visible:c=>!c.colonne && ["table","view"].includes(c.objet?.type)}],
     onglets:{sql:{titre:t.titre,icone:"requete",rendre,etat,clavier,avantFermeture,
-      liberer:d=>appel(d,"fermer"),depart}}
+      renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },liberer:d=>appel(d,"fermer"),depart}}
   });
 }

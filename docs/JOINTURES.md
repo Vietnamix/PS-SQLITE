@@ -4,11 +4,43 @@ Ouvrir une base puis choisir **Concepteur de requête** dans la barre d’outils
 
 Les jointures proposées apparaissent en pointillé. Sélectionner une proposition, choisir son type, puis la valider. Dans une base qui déclare des clés étrangères, ces déclarations déterminent les propositions. Une contrainte composite forme une proposition avec plusieurs égalités. Dans une base sans clé étrangère, le concepteur rapproche par exemple `client_id` de `clients.id`. Il peut aussi rapprocher deux colonnes nommées `reference` ou `référence`. Il rapproche les autres homonymes entre deux alias de la même table. Entre tables distinctes, `id`, `nom`, `date` et `statut` restent disponibles pour une jointure manuelle. Le glisser-déposer entre colonnes ouvre le même éditeur que **Ajouter une jointure**. L’ordre gauche/droite détermine quelles lignes un LEFT ou RIGHT conserve. L’ajout d’une paire complète la condition avec AND.
 
+## Choisir et contrôler une jointure
+
+Un clic sur un trait ou sur son étiquette sélectionne la relation. **Modifier** ou un double clic ouvre le sélecteur. Au clavier, utiliser Tab pour atteindre le trait, Espace pour le sélectionner et Entrée pour le modifier. Les boutons sous le diagramme ouvrent aussi le sélecteur. **Supprimer** et la touche Suppr dans le diagramme demandent confirmation. Une proposition reste inactive jusqu’à sa validation.
+
+Dans le sélecteur, contrôler les deux tables, leurs alias et chaque paire de colonnes. **Inverser les côtés** échange les tables et les colonnes, en conservant le type choisi. Le cercle de gauche représente la première table du sélecteur, même si sa carte a été déplacée à droite. Chaque zone colorée indique les lignes retenues. Utiliser les flèches du clavier pour parcourir les choix, **Valider** ou **Appliquer** pour enregistrer et Échap pour annuler.
+
+| Choix | Lignes retenues | Trait |
+| --- | --- | --- |
+| INNER | Une ligne par paire correspondante | Deux points |
+| LEFT | Les paires et les lignes isolées à gauche | Flèche vers la première table |
+| RIGHT | Les paires et les lignes isolées à droite | Flèche vers la seconde table |
+| FULL OUTER | Les paires et toutes les lignes isolées | Deux flèches |
+| LEFT sans correspondance | Les lignes isolées à gauche | LEFT ≠ |
+| RIGHT sans correspondance | Les lignes isolées à droite | RIGHT ≠ |
+| FULL sans correspondance | Les lignes isolées des deux côtés | FULL ≠ |
+
+Le symbole ≠ indique que les paires correspondantes sont exclues. La condition ON conserve les égalités. Par exemple, pour repérer les commandes sans client, mettre `commandes` à gauche, `clients` à droite et choisir **LEFT sans correspondance**.
+
+```sql
+SELECT commandes.*, clients.*
+FROM commandes LEFT JOIN clients ON commandes.client_id = clients.id
+WHERE clients.id IS NULL;
+```
+
+**Compter** lit les deux tables de la relation avant les critères, les autres jointures et le plafond d’affichage. Deux lignes de gauche et trois de droite partageant une même clé donnent six correspondances. Les clés NULL ne sont jamais égales dans les conditions proposées. Les deux autres compteurs indiquent les lignes sans partenaire, y compris celles dont une partie de la clé est NULL. Les trois nombres sont indépendants du type choisi. Le calcul s’arrête après cinq secondes et **Arrêter** permet de l’interrompre plus tôt. Une session déjà occupée refuse le comptage. Le sélecteur grise les variantes RIGHT et FULL dont la sonde SQLite a échoué et affiche la raison.
+
+Les exemples SQL du sélecteur portent sur les deux tables choisies. Avec plusieurs relations, vérifier le panneau **SQL généré** pour lire le plan complet. Chaque choix sans correspondance ajoute un test dans la clause WHERE finale, combiné par AND aux autres conditions. Une jointure ultérieure peut donc modifier le résultat du couple isolé.
+
+## Organiser le document
+
+Le diagramme, les critères, le SQL et les résultats ont chacun un titre et un repère de couleur. Les couleurs des cartes se retrouvent aux extrémités des traits et devant les colonnes de la grille. Faire glisser un séparateur ou le sélectionner avec Tab et utiliser Haut ou Bas. Maj accélère le déplacement. Début et Fin atteignent les limites. Chaque onglet conserve ses proportions tant qu’il reste ouvert, avec une disposition distincte en mode texte.
+
 La grille **Critères** configure la projection, les alias, le tri, les filtres et les agrégats. Sans ligne de critère, la requête sélectionne toutes les colonnes. Après ajout d’un critère, cocher **Sortie** pour les colonnes à afficher. La liste **Ajouter un critère** permet d’utiliser plusieurs fois la même colonne, par exemple pour calculer sa somme et sa moyenne. Le champ **Ordre** règle la priorité du tri. Saisir un tableau JSON non vide pour IN, par exemple `["Paris","Lyon"]`. Pour BETWEEN, remplir les deux bornes. ET et OU sont regroupés de gauche à droite dans chaque clause. Les filtres ordinaires vont dans WHERE et les filtres sur agrégat dans HAVING.
 
 **Exécuter** ou **F5** affiche jusqu’au plafond, 1 000 lignes par défaut. Le tri, le filtre et la copie de cette grille portent sur les lignes chargées. Les horodatages ISO en UTC peuvent être affichés en heure locale. La copie et l’export conservent les valeurs stockées. Le bouton CSV relance la requête entière sur la même session, avec les paramètres courants. La lecture prend le contenu de la base au moment de ce nouvel export et respecte tout LIMIT écrit dans le SQL. Le CSV contient les en-têtes et des fins de ligne CRLF. NULL et la chaîne vide donnent un champ vide. Les BLOB donnent du Base64. Le séparateur par défaut est le point-virgule. Choisir UTF-8 ou UTF-16 LE et activer ou désactiver le BOM. UTF-8 avec BOM est proposé par défaut.
 
-Modifier la zone SQL passe en mode texte. Ce mode exécute une seule requête de lecture avec résultat et accepte des paramètres positionnels dans un tableau JSON séparé. Le concepteur conserve le diagramme précédent jusqu’au retour en mode visuel. Les identifiants générés sont cités et les valeurs des filtres restent liées. **Créer une vue** demande un nom et une confirmation. Puisque SQLite interdit les paramètres dans la définition persistante d’une vue, SQLite sérialise les valeurs déjà liées avant le CREATE VIEW. La création vérifie que la vue peut être préparée et annule l’opération en cas d’erreur. Le catalogue du concepteur est rechargé après création. Utiliser **Actualiser** dans l’explorateur pour y afficher la vue.
+Modifier la zone SQL passe en mode texte. Ce mode exécute une seule requête de lecture avec résultat et accepte des paramètres positionnels dans un tableau JSON séparé. Le concepteur conserve le diagramme précédent jusqu’au retour en mode visuel. Les identifiants générés sont cités et les valeurs des filtres restent liées. **Créer une vue** demande un nom et une confirmation. Puisque SQLite interdit les paramètres dans la définition persistante d’une vue, SQLite sérialise les valeurs déjà liées avant le CREATE VIEW. La création vérifie que la vue peut être préparée et annule l’opération en cas d’erreur. Après création, le concepteur demande au socle de rafraîchir le schéma. Si la session n’est plus active, il recharge son catalogue local.
 
 ## Fichiers
 
@@ -26,7 +58,7 @@ Le navigateur et la CLI relisent cette première ligne. Un autre client SQLite p
 | Clé | Contenu |
 | --- | --- |
 | `modele.tables` | Occurrences `{id, nom, alias, x, y}`. Les coordonnées sont en pixels dans le diagramme. |
-| `modele.liens` | Relations `{id, gauche, droite, type, paires, proposee, source}`. Les côtés référencent les IDs de table et chaque paire `{gauche, droite}` contient les noms de colonnes. `source` est facultative et vaut `cle` ou `noms` pour une proposition. |
+| `modele.liens` | Relations `{id, gauche, droite, type, paires, proposee, source}`. Le champ `type` vaut `INNER`, `LEFT`, `RIGHT`, `FULL`, `LEFT_ONLY`, `RIGHT_ONLY` ou `FULL_ONLY`. Les côtés référencent les identifiants de table et chaque paire `{gauche, droite}` contient les noms de colonnes. `source` est facultative et vaut `cle` ou `noms` pour une proposition. |
 | `modele.criteres` | Lignes `{id, table, colonne, alias, sortie, tri, ordre, op, valeur, valeur2, combinaison, groupe, agregat}`. `table` est l’ID d’occurrence. `tri` vaut `ASC`, `DESC` ou la chaîne vide. `combinaison` vaut `AND` ou `OR`. |
 | `modele.suivant` | Prochain identifiant entier. |
 | `mode`, `sql`, `parametres` | Mode `visuel` ou `texte`, contenu de l’éditeur et tableau de paramètres sous forme de texte JSON. |
@@ -37,8 +69,8 @@ Rouvrir ce document sur une base dont le schéma fournit les tables et colonnes 
 ## Ligne de commande
 
 ```powershell
-.\.travail\j2\PS-SQLITE.ps1 -Base .\essais\ventes-essai.sqlite -Requete .\requete.sql
-.\.travail\j2\PS-SQLITE.ps1 -Base .\essais\ventes-essai.sqlite -Requete .\requete.sql -ExportCsv .\resultats.csv -Separateur ';'
+.\.travail\j4-concepteur\PS-SQLITE.ps1 -Base .\essais\ventes-essai.sqlite -Requete .\requete.sql
+.\.travail\j4-concepteur\PS-SQLITE.ps1 -Base .\essais\ventes-essai.sqlite -Requete .\requete.sql -ExportCsv .\resultats.csv -Separateur ';'
 ```
 
 La commande ouvre la base en lecture seule. Sans `-ExportCsv`, elle retourne l’aperçu en JSON. Avec `-ExportCsv`, elle écrit le résultat complet en UTF-8 avec BOM et refuse une destination existante. Une erreur laisse la destination absente et produit un code de sortie non nul dans un processus PowerShell lancé avec `-File`.
@@ -50,6 +82,7 @@ Les routes utilisent le cookie et les contrôles d’accès du socle. Le champ `
 | Méthode et route | Entrée et résultat |
 | --- | --- |
 | GET `/api/modules/jointures/capacites` | Version `sqlite` et booléens `right`, `full` établis par exécution sur la DLL. |
+| POST `/api/modules/jointures/compter` | `{id, jeton, gauche, droite, paires}`. Jeton UUID, noms réels et liste de paires `{gauche, droite}`. Renvoie `{correspondances, gauche, droite}`. Pour interrompre, envoyer `{id, jeton, arreter:true}` au même chemin. |
 | POST `/api/modules/jointures/apercu` | `{id, sql, valeurs, plafond}`. Une seule requête de lecture. Même format de résultat et d’erreur que `/api/executer`, utilisé en mode visuel. |
 | POST `/api/modules/jointures/export` | `{id, sql, valeurs, separateur, bom, encodage}`. Prépare la requête et émet `{ticket}`. Le séparateur, le BOM et l’encodage sont facultatifs. `encodage` vaut `utf8` ou `utf16le`. |
 | GET `/api/modules/jointures/export?id=…&ticket=…` | Téléchargement `text/csv` en flux. Ticket lié à la session, valable deux minutes et consommé une fois. |

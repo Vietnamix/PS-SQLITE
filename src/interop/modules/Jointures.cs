@@ -23,6 +23,46 @@ public sealed partial class Connexion {
         }
     }
 
+    internal string CompterJointure(string gauche, string droite, string[] clesG, string[] clesD,
+                                    Func<bool> arret) {
+        if (clesG == null || clesD == null || clesG.Length == 0 || clesG.Length != clesD.Length)
+            throw new ArgumentException("Paires de colonnes invalides.");
+        string g = "main." + Identifiant(gauche) + " AS g";
+        string d = "main." + Identifiant(droite) + " AS d";
+        string[] tests = new string[clesG.Length];
+        for (int i = 0; i < tests.Length; i++)
+            tests[i] = "g." + Identifiant(clesG[i]) + " = d." + Identifiant(clesD[i]);
+        string condition = String.Join(" AND ",tests);
+        // Une seule lecture cohérente, même sans RIGHT ni FULL. Garder l’ordre des
+        // opérandes pour la collation. Une égalité vraie exclut les clés NULL.
+        string sql = "SELECT (SELECT count(*) FROM " + g + " JOIN " + d + " ON " + condition +
+            "), (SELECT count(*) FROM " + g + " LEFT JOIN " + d + " ON " + condition +
+            " WHERE d." + Identifiant(clesD[0]) + " IS NULL), (SELECT count(*) FROM " + d +
+            " LEFT JOIN " + g + " ON " + condition + " WHERE g." + Identifiant(clesG[0]) + " IS NULL)";
+        var chrono = System.Diagnostics.Stopwatch.StartNew();
+        SqProgressCb limiter = delegate { return annule || arret() || chrono.ElapsedMilliseconds >= 5000 ? 1 : 0; };
+        // SQLite ne rappelle pas la progression pendant l’attente d’un verrou.
+        int attente = Convert.ToInt32(Lire("PRAGMA busy_timeout")[0][0]);
+        if (attente > 100) Verifier(N.sqlite3_busy_timeout(db,100),0);
+        N.sqlite3_progress_handler(db,1000,limiter,IntPtr.Zero);
+        try {
+            if (arret()) throw new ErreurSql(9,"Comptage interrompu.",-1);
+            object[] bilan = Lire(sql)[0];
+            if (limiter(IntPtr.Zero) != 0) throw new ErreurSql(9,"Comptage interrompu.",-1);
+            return Json.Texte(new Hashtable {
+                {"correspondances",bilan[0]}, {"gauche",bilan[1]}, {"droite",bilan[2]}
+            });
+        } catch (ErreurSql) {
+            if (chrono.ElapsedMilliseconds >= 5000)
+                throw new ErreurSql(9,"Comptage interrompu après cinq secondes.",-1);
+            throw;
+        } finally {
+            N.sqlite3_progress_handler(db,1000,progression,IntPtr.Zero);
+            GC.KeepAlive(limiter);
+            if (attente > 100) Verifier(N.sqlite3_busy_timeout(db,attente),0);
+        }
+    }
+
     bool SonderJointure(string type, int nombre, int somme) {
         try {
             var ligne = Lire("WITH a(x) AS (VALUES(1)), b(x) AS (VALUES(2)) " +

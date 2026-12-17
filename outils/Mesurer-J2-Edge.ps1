@@ -63,7 +63,7 @@ $capturer = Join-Path $PSScriptRoot 'Capturer.ps1'
 $version = $PSVersionTable.PSVersion.ToString()
 $nom = if ($PSVersionTable.PSVersion.Major -eq 5) { 'j2-volume-ps51' } else { 'j2-volume-ps7' }
 $cle = 'mesureJ2_' + [guid]::NewGuid().ToString('N')
-$travail = Join-Path $racine ".travail\j2-1\$nom-$($cle.Substring(9))"
+$travail = Join-Path $racine ".travail\j4-concepteur\$nom-$($cle.Substring(9))"
 $base = Join-Path $travail 'volume.sqlite'
 $action = @'
 (async () => {
@@ -100,7 +100,10 @@ $action = @'
   for (const [libelle, type] of [["clients INNER commandes", "LEFT"], ["commandes INNER lignes", "INNER"]]) {
     (await bouton(j2, "Proposition · " + libelle)).click();
     const edition = await attendre(() => j2.querySelector(".j2-edition-lien"), "L’éditeur de jointure est absent.");
-    if (type === "LEFT") changer(edition.querySelector('select[aria-label="Jointure"]'), type);
+    const radio = await attendre(() => edition.querySelector('input[type="radio"][value="' + type + '"]:enabled'),
+      "Type de jointure absent.");
+    radio.click();
+    await attendre(() => radio.checked && radio.closest(".j2-actif"), "Type de jointure incorrect.");
     await attendre(() => trouver(edition, "Valider")?.disabled === false, "La jointure ne peut pas être validée.");
     trouver(edition, "Valider").click();
     await attendre(() => !j2.querySelector(".j2-edition-lien"), "La jointure est encore en édition.");

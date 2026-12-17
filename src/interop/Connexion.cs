@@ -160,7 +160,8 @@ public sealed partial class Connexion : IDisposable {
                     }
                     int colonnes = N.sqlite3_column_count(st);
                     debutJeu(st,colonnes);
-                    for (int j=0;j<plafond;j++) {
+                    for (long j=0;plafond == 0 || j<plafond;j++) {
+                        VerifierAnnulation();
                         int rc = N.sqlite3_step(st);
                         if (rc == 101) break;
                         if (rc != 100) Verifier(rc,debut);

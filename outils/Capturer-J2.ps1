@@ -1,8 +1,9 @@
 ﻿#requires -Version 5.1
 param(
-    [string]$Script="$PSScriptRoot\..\.travail\j2\PS-SQLITE.ps1",
+    [string]$Script="$PSScriptRoot\..\.travail\j4-concepteur\PS-SQLITE.ps1",
     [ValidatePattern('^j2-[\p{L}\p{Nd}_-]+$')][string]$Nom='j2-concepteur',
-    [string]$Travail="$PSScriptRoot\..\.travail\j2"
+    [switch]$Sombre,
+    [string]$Travail="$PSScriptRoot\..\.travail\j4-concepteur"
 )
 $ErrorActionPreference = 'Stop'
 $travail = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)).FullName
@@ -43,7 +44,7 @@ $action = @"
   const plateau = j2.querySelector(".j2-plateau");
   const bord = plateau.getBoundingClientRect();
   plateau.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:glisser,
-    clientX:bord.left + 322,clientY:bord.top + 34}));
+    clientX:bord.left + 406,clientY:bord.top + 34}));
   await attendre(() => j2.querySelectorAll(".j2-table").length === 2,"Dépôt de commandes manquant.");
   changer(j2,"Choisir une table","lignes_commande");
   await attendre(() => j2.querySelector('select[aria-label="Choisir une table"]').value === "lignes_commande","Table de lignes indisponible.");
@@ -54,15 +55,15 @@ $action = @"
     const proposition = await attendre(() => trouver(j2,prefixe + libelle),"Proposition absente : " + libelle);
     proposition.click();
     const edition = await attendre(() => j2.querySelector(".j2-edition-lien"),"Éditeur de jointure absent.");
-    if (type !== "INNER") {
-      changer(edition,"Jointure",type);
-      await attendre(() => edition.querySelector('select[aria-label="Jointure"]').value === type,"Type de jointure absent.");
-    }
+    const radio = await attendre(() => edition.querySelector('input[type="radio"][value="' + type + '"]:enabled'),
+      "Type de jointure absent.");
+    radio.click();
+    await attendre(() => radio.checked && radio.closest(".j2-actif"),"Type de jointure incorrect.");
     cliquer(edition,"Valider");
     await attendre(() => !j2.querySelector(".j2-edition-lien"),"Jointure encore en modification.");
   };
   await valider("clients INNER commandes","LEFT");
-  await valider("commandes INNER lignes_commande","INNER");
+  await valider("commandes INNER lignes_commande","FULL");
   for (const nom of ["clients.nom","commandes.numero","lignes_commande.quantite"]) {
     const champ = j2.querySelector('input[aria-label="Afficher la colonne ' + nom + '"]');
     champ.click();
@@ -81,13 +82,35 @@ $action = @"
     b.textContent.trim() === "Concepteur de requête");
   onglets[0].click();
   await attendre(() => doc() === j2,"Retour au premier concepteur impossible.");
+  if ($($Sombre.IsPresent.ToString().ToLowerInvariant())) document.documentElement.dataset.theme = "sombre";
+  const traits = j2.querySelectorAll(".j2-trait");
+  if (traits.length !== 2 || j2.querySelectorAll(".j2-trait polygon").length !== 3)
+    throw Error("Flèches de jointure incorrectes.");
+  const rect = traits[0].querySelector(".j2-etiquette").getBoundingClientRect();
+  const cible = document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+  if (cible.closest(".j2-trait") !== traits[0]) throw Error("Le trait de jointure est inaccessible.");
+  cible.dispatchEvent(new MouseEvent("click",{bubbles:true}));
+  await attendre(() => traits[0].classList.contains("j2-selection"),"Trait non sélectionné.");
+  if (document.activeElement !== traits[0]) throw Error("Le trait ne reçoit pas le focus.");
+  if (__SELECTEUR__) {
+    cliquer(j2,"Modifier");
+    const dialogue = await attendre(() => j2.querySelector(".j2-edition-lien[open]"),"Sélecteur fermé.");
+    if (dialogue.querySelectorAll(".j2-venn").length !== 7) throw Error("Diagrammes incomplets.");
+    cliquer(dialogue,"Compter");
+    await attendre(() => dialogue.querySelectorAll(".j2-bilan strong").length === 3,"Comptage absent.");
+  }
+  await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
 })()
 "@
 $actionFichier = Join-Path $travail ('j2-action-'+[guid]::NewGuid().ToString('N')+'.js')
 try {
-    [IO.File]::WriteAllText($actionFichier,$action,[Text.UTF8Encoding]::new($false))
-    $options = @{Port=8787;PortEdge=8788;Script=$Script;Travail=$travail;Nom=$Nom;FichierAction=$actionFichier}
-    & "$PSScriptRoot\Capturer.ps1" @options
+    foreach ($selecteur in $false,$true) {
+        $vue = if ($selecteur) { "$Nom-selecteur" } else { $Nom }
+        $code = $action.Replace('__SELECTEUR__',$selecteur.ToString().ToLowerInvariant())
+        [IO.File]::WriteAllText($actionFichier,$code,[Text.UTF8Encoding]::new($false))
+        $options = @{Port=8787;PortEdge=8788;Script=$Script;Travail=$travail;Nom=$vue;FichierAction=$actionFichier}
+        & "$PSScriptRoot\Capturer.ps1" @options
+    }
 } finally {
     if ([IO.File]::Exists($actionFichier)) { [IO.File]::Delete($actionFichier) }
 }

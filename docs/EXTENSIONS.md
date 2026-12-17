@@ -73,10 +73,37 @@ Le serveur refuse l’arrêt demandé pendant le traitement d’une route du mod
 Une action fournit `libelle`, éventuellement `icone`, et `executer(contexte)`, qui peut être asynchrone. Les prédicats facultatifs `visible(contexte)` et `desactive(contexte)` contrôlent sa présence et sa disponibilité. Le contexte expose `session`, `objet` et `colonne` selon la cible, le `schema` chargé pour la session active, `capacites`, `textes`, `h`, `html` et `Grille`. Les nœuds de table et de vue peuvent être glissés. Leur `dataTransfer` contient du JSON sous le type `application/x-ps-sqlite-objet`, avec `id` de la session, `nom` et `type`.
 
 - `contexte.api("modules/<module>/…")` fait un GET. Un second argument objet envoie un POST JSON. `contexte.televerser(fichier)` envoie un `File` ou `Blob` pour la session du contexte. Un second argument peut donner explicitement l’identifiant de session.
-- `await contexte.choisirFichier({type, titre, chemin})` ouvre le navigateur de dossiers dans une boîte de dialogue. Les options sont facultatives. `type` vaut `bases` par défaut et peut aussi valoir `csv` selon les filtres de l’[API](API.md). `titre` personnalise le titre et `chemin` désigne le fichier ou le dossier de départ, éventuellement relatif au dossier de lancement du serveur. Le navigateur se replie sur le dernier dossier visité pour ce type depuis le chargement de la page, puis sur le dossier par défaut du serveur. La promesse renvoie le chemin absolu choisi avec Entrée, un double clic ou le bouton « Ouvrir », ou `null` avec « Annuler » ou Échap.
+- `await contexte.choisirFichier({type, titre, chemin})` ouvre le navigateur de dossiers dans une boîte de dialogue. Les options sont facultatives. `type` vaut `bases` par défaut et peut aussi valoir `csv` ou `sql` selon les filtres de l’[API](API.md). `titre` personnalise le titre et `chemin` désigne le fichier ou le dossier de départ, éventuellement relatif au dossier de lancement du serveur. Le navigateur se replie sur le dernier dossier visité pour ce type depuis le chargement de la page, puis sur le dossier par défaut du serveur. La promesse renvoie le chemin absolu choisi avec Entrée, un double clic ou le bouton « Ouvrir », ou `null` avec « Annuler » ou Échap.
 - `await contexte.actualiserSchema()` recharge le catalogue de la session du contexte et rend l’explorateur en conservant l’onglet actif et la sélection si son nom et son type existent encore. La promesse renvoie le schéma publié, ou `undefined` si la session est absente, inactive ou a changé pendant la requête. Une réponse arrivée en retard laisse en place le schéma d’une lecture plus récente. Une erreur de lecture est transmise au module si la session est toujours active et qu’aucune lecture plus récente n’a abouti.
 - `contexte.ouvrirDocument(type, {id, titre, donnees, associerSession})` rend l’onglet actif et retourne son identifiant numérique. Fournissez des valeurs `id` différentes pour ouvrir plusieurs documents du même type dans la même session. Par défaut, le type sert d’identifiant local. L’option `associerSession:false` crée un document global.
 - Les documents restent montés lorsqu’on change d’onglet. `contexte.fermerDocument(id)` ferme l’onglet indiqué. Depuis un composant d’onglet, un appel sans argument ferme cet onglet. La fermeture d’une base retire ses documents associés.
+
+Le mode `enregistrer` propose un champ de nom dans le dossier courant. Par exemple, `await contexte.choisirFichier({type:"sql",mode:"enregistrer",nom:"Analyse.sql"})` renvoie un chemin ou `null`. La route d’écriture du module reste responsable du contrôle du chemin et de la confirmation du remplacement.
+
+## Éditeur SQL partagé
+
+La page charge `editeur-sql.js` et `editeur-sql.css` avant les modules. Gardez une instance par document. Sa zone parente doit lui donner une hauteur, par exemple dans une colonne flex avec `min-height:0`. La sélection, le presse-papiers et l’annulation restent ceux de la zone de texte native. La couche colorée et la gouttière suivent son défilement. Les fonctions de la DLL sont ajoutées à la liste courante à partir de `function_list`.
+
+```js
+// À l’ouverture du document
+donnees.editeur = creerEditeur("SELECT 1", () => {
+  donnees.modifie = true;
+  contexte.actualiserDocument();
+}, {
+  libelle:"SQL du document", aide:"Saisissez une requête",
+  selection:({debut,fin}) => { donnees.selection = fin > debut; }
+});
+
+// Dans le composant de l’onglet
+function rendre({donnees}) {
+  return donnees.editeur.rendre(donnees.lectureSeule);
+}
+```
+
+- `texte()` lit le texte. `definir(texte)` le remplace sans appeler le rappel de saisie. Les fins de ligne sont normalisées en LF.
+- `selection()` fournit les bornes `debut` incluse et `fin` exclue. `position()` donne le côté actif de la sélection. Après montage, `aller(position)` place le curseur et fait défiler la zone. Les indices sont en unités UTF-16 à partir de zéro.
+- `rendre(true)` conserve la sélection et la copie en lecture seule. Pour un court extrait statique, `EditeurSQL.extrait(texte, premiereLigne)` produit du texte coloré et numéroté à partir de 1 par défaut. Les jetons sont des nœuds texte.
+- Pour afficher les résultats progressifs, `contexte.api(route,corps,false,recevoir)` appelle `recevoir(paquet)` pour chaque lot NDJSON et renvoie le bilan final. Conservez le même objet `jeu` et son tableau `lignes`, puis passez `nombre:jeu.lignes.length` à `Grille` en plus de `jeu` pour actualiser la hauteur sans perdre le défilement.
 
 ## Ligne de commande
 
@@ -105,11 +132,14 @@ Les modules peuvent fournir des actions de barre avec `raccourci(evenement)`. La
 
 `contexte.disponible()` vérifie la présence de la base et l’absence de chargement ou de fermeture. `await contexte.activerSession()` sélectionne la base ciblée. Vérifier `contexte.estActive()` après une ouverture asynchrone. `contexte.actualiserDocument()` relance le rendu commun, notamment celui des onglets et de la barre d’état.
 
+La barre commune gère les titres personnalisés et la réorganisation de tous les documents. `contexte.titreDocument(id,titre)` met à jour le titre automatique tant que l’utilisateur ne l’a pas personnalisé. Les réglages de taille, de largeur et de position de la croix sont enregistrés sous `psql.onglets`.
+
 Chaque définition d’onglet peut ajouter les fonctions suivantes. Voir `src/front/modules/requete.js` pour un exemple.
 
 | Fonction | Contrat |
 | --- | --- |
-| `etat(donnees)` | Retourne les indicateurs `modifie` et `avertir`, le libellé `transaction` si ouverte, le `statut`, la `duree` en ms et le nombre de `lignes`. |
+| `etat(donnees)` | Retourne les indicateurs `modifie` et `avertir`, le libellé `transaction` si ouverte, le libellé `execution` pour animer l’onglet occupé, le `statut`, la `duree` en ms et le nombre de `lignes`. |
+| `renommer(donnees,titre)` | Informe le module d’un renommage manuel, par exemple pour ses dialogues de fermeture. |
 | `clavier(evenement,donnees)` | Renvoie vrai si l’onglet actif prend la touche en charge. |
 | `avantFermeture(donnees)` | Peut être asynchrone. Renvoie faux pour conserver tous les documents, vrai pour autoriser la fermeture, ou une fonction à attendre après accord sur tous les documents. Lever une erreur bloque la fermeture. |
 | `liberer(donnees)` | Libère les ressources lors de la fermeture d’un document ou d’une base. La fermeture attend son résultat. À l’arrêt global, le serveur libère lui-même toutes les connexions. |

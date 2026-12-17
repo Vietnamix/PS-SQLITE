@@ -1,7 +1,11 @@
 "use strict";
 {
   const t = PSModules.textes("jointures");
-  const types = ["INNER", "LEFT", "RIGHT", "FULL"];
+  const types = ["INNER","LEFT","RIGHT","FULL","LEFT_ONLY","RIGHT_ONLY","FULL_ONLY"];
+  const baseType = type => type.split("_")[0];
+  const exclusif = type => type.endsWith("_ONLY");
+  const nomType = type => exclusif(type) ? baseType(type) + " " + t.sans : type === "FULL" ? "FULL OUTER" : type;
+  const nomTable = a => a.alias === a.nom ? a.nom : a.nom + " (" + a.alias + ")";
   const agregats = ["COUNT", "SUM", "AVG", "MIN", "MAX"];
   const operations = ["=", "<>", "<", ">", "<=", ">=", "LIKE", "IN", "IS NULL", "IS NOT NULL", "BETWEEN"];
   const filtresSansValeur = ["IS NULL", "IS NOT NULL"];
@@ -23,7 +27,8 @@
   const memeLien = (r, g, d) => (r.gauche === g && r.droite === d) || (r.gauche === d && r.droite === g);
   const objet = (schema, nom) => schema.find(o => o.nom === nom);
   const colonne = (o, nom) => o?.colonnes.find(c => c.nom === nom);
-  const disponible = (type, cap) => type === "INNER" || type === "LEFT" || cap?.[type.toLowerCase()] === true;
+  const disponible = (type, cap) => types.includes(type) &&
+    (["INNER","LEFT"].includes(baseType(type)) || cap?.[baseType(type).toLowerCase()] === true);
   const nouveauModele = () => ({tables:[], liens:[], criteres:[], suivant:1});
 
   function propositions(gauche, droite, schema) {
@@ -92,7 +97,7 @@
     let alias = nom, rang = 2;
     while (utilises.has(plier(alias))) alias = nom + "_" + rang++;
     const n = modele.tables.length;
-    const table = {id:modele.suivant,nom,alias,x:20 + (n % 3) * 260,y:20 + Math.floor(n / 3) * 260,...emplacement};
+    const table = {id:modele.suivant,nom,alias,x:20 + (n % 3) * 344,y:20 + Math.floor(n / 3) * 320,...emplacement};
     let suivant = modele.suivant + 1;
     const liens = modele.tables.flatMap(a => propositions(a,table,schema).map(l => ({...l,id:suivant++})));
     return {...modele,tables:[...modele.tables,table],liens:[...modele.liens,...liens],suivant};
@@ -110,12 +115,13 @@
       while (rangs.size < modele.tables.length) {
         const index = reste.findIndex(l => {
           const g = rangs.has(l.gauche), d = rangs.has(l.droite);
-          return g !== d && (!verifierTypes || g || l.type !== "LEFT" || disponible("RIGHT",capacites));
+          return g !== d && (!verifierTypes || g || baseType(l.type) !== "LEFT" || disponible("RIGHT",capacites));
         });
         if (index < 0) return null;
         const lien = reste.splice(index,1)[0], direct = rangs.has(lien.gauche);
         const cible = direct ? lien.droite : lien.gauche;
-        const type = direct ? lien.type : ({LEFT:"RIGHT", RIGHT:"LEFT"}[lien.type] || lien.type);
+        const operation = baseType(lien.type);
+        const type = direct ? operation : ({LEFT:"RIGHT", RIGHT:"LEFT"}[operation] || operation);
         ordre.push({cible,type,liens:[lien]});
         rangs.set(cible,ordre.length);
       }
@@ -126,7 +132,9 @@
       }
       return {racine,ordre};
     }
-    for (const table of modele.tables) {
+    const racines = modele.tables.slice();
+    if (racines.length === 2 && liens[0]?.gauche === racines[1].id) racines.reverse();
+    for (const table of racines) {
       const plan = planDepuis(table,true);
       if (plan) return plan;
     }
@@ -142,7 +150,7 @@
     return {type:"?",v};
   }
 
-  function generer(modele, schema, capacites) {
+  function generer(modele, schema, capacites, compact = false) {
     if (!modele.tables.length) return {sql:"",valeurs:[]};
     const tables = new Map(modele.tables.map(a => [a.id,a]));
     const alias = modele.tables.map(a => plier(a.alias));
@@ -168,10 +176,20 @@
     const projection = sorties.length ? sorties.map(r => expr(r) + (r.alias ? " AS " + citer(r.alias) : "")) :
       modele.tables.map(a => citer(a.alias) + ".*");
     const plan = planifier(modele,capacites);
-    const lignes = ["SELECT " + projection.join(",\n       "), "FROM " + source(plan.racine)];
+    const sans = [];
+    const lignes = ["SELECT " + projection.join(compact ? ", " : ",\n       ")];
+    if (compact) lignes[0] += " FROM " + source(plan.racine);
+    else lignes.push("FROM " + source(plan.racine));
     for (const etape of plan.ordre) {
       const conditions = etape.liens.flatMap(l =>
         l.paires.map(p => ref(l.gauche,p.gauche) + " = " + ref(l.droite,p.droite)));
+      for (const l of etape.liens.filter(l => exclusif(l.type))) {
+        // Avec des égalités reliées par AND, une paire appariée ne peut contenir
+        // de NULL. Tester les côtés d’origine, même si le plan inverse le JOIN.
+        const g = ref(l.gauche,l.paires[0].gauche) + " IS NULL";
+        const d = ref(l.droite,l.paires[0].droite) + " IS NULL";
+        sans.push(l.type === "LEFT_ONLY" ? d : l.type === "RIGHT_ONLY" ? g : "(" + g + " OR " + d + ")");
+      }
       lignes.push(etape.type + " JOIN " + source(tables.get(etape.cible)) + " ON " + conditions.join(" AND "));
     }
     const valeurs = [];
@@ -199,7 +217,8 @@
       return clause;
     }
     const where = filtres(false), having = filtres(true);
-    if (where) lignes.push("WHERE " + where);
+    if (where) sans.push(where);
+    if (sans.length) lignes.push("WHERE " + sans.join(" AND "));
     if (groupes.length) lignes.push("GROUP BY " + groupes.map(expr).join(", "));
     if (having) lignes.push("HAVING " + having);
     if (tris.length) lignes.push("ORDER BY " + tris.map(r => expr(r) + " " + r.tri).join(", "));
@@ -254,6 +273,18 @@
     const bouton = (libelle, fn, options = {}) => h("button",{
       type:"button",class:"btn btn-discret btn-petit",onClick:fn,...options
     },libelle);
+    const dessins = {
+      ajouter:"M8 2v12M2 8h12", modifier:"M2 14l1-4 9-9 3 3-9 9zM10 3l3 3",
+      supprimer:"M2 4h12M6 4V2h4v2M4 4l1 10h6l1-10M7 7v4M9 7v4",
+      executer:"M4 2l9 6-9 6z", compter:"M2 6h12M2 10h12M7 2L5 14M11 2L9 14",
+      arreter:"M3 3h10v10H3z", valider:"M2 8l4 4 8-9"
+    };
+    const icone = nom => h("svg",{width:15,height:15,viewBox:"0 0 16 16","aria-hidden":"true"},
+      h("path",{d:dessins[nom],stroke:"currentColor",fill:["executer","arreter"].includes(nom) ? "currentColor" : "none",
+        "stroke-width":1.7,"stroke-linejoin":"round","stroke-linecap":"round"}));
+    const action = (nom,libelle,fn,options={}) => bouton([icone(nom),libelle],fn,{
+      class:"btn j2-action j2-" + nom + (["executer","valider","compter"].includes(nom) ? " btn-principal" : ""),...options
+    });
     const liste = (libelle, valeur, fn, options, extra = {}) => h("select",{
       class:"liste compacte","aria-label":libelle,value:valeur,onChange:e => fn(e.currentTarget.value),...extra
     },options.map(([v,l,indisponible]) => h("option",{
@@ -315,13 +346,24 @@
         paires:l.paires.map(p => ({gauche:p.droite,droite:p.gauche}))};
     }
 
+    // Deux cercles de rayon 20, distants de 24. Les trois régions sont disjointes.
+    function venn(type) {
+      const cote = baseType(type);
+      const zone = (d,active) => h("path",{d,class:active ? "j2-retenue" : "j2-ecartee"});
+      return h("svg",{class:"j2-venn",viewBox:"0 0 68 44","aria-hidden":"true"},
+        zone("M34 6A20 20 0 1 0 34 38A20 20 0 0 1 34 6Z",cote === "LEFT" || cote === "FULL"),
+        zone("M34 6A20 20 0 1 1 34 38A20 20 0 0 0 34 6Z",cote === "RIGHT" || cote === "FULL"),
+        zone("M34 6A20 20 0 0 1 34 38A20 20 0 0 1 34 6Z",!exclusif(type)));
+    }
+
     class Concepteur extends Component {
       constructor(props) {
         super(props);
         const schema = props.contexte.schema;
         const modele = ajouterTable(nouveauModele(),props.donnees?.nom,schema);
         this.numero = props.donnees.numero;
-        this.state = {schema,modele,capacites:null,mode:"visuel",sql:"",parametres:"[]",plafond:1000,
+        this.state = {selection:null,comptage:null,bilan:null,tailles:[42,19,17,22],taillesTexte:[50,50],
+          schema,modele,capacites:null,mode:"visuel",sql:"",parametres:"[]",plafond:1000,
           separateur:";",bom:true,encodage:"utf8",datesLocales:true,choixTable:"",lien:null,nomVue:null,erreur:"",info:"",
           resultats:null,jeu:0,tri:-1,sens:1,filtre:"",champFiltre:-1,occupe:false,sortie:"resultats"};
       }
@@ -329,21 +371,32 @@
       componentDidMount() {
         document.addEventListener("keydown",this.clavier);
         capPromise ||= demander("modules/jointures/capacites").catch(e => { capPromise = null; throw e; });
-        capPromise.then(capacites => this.setState({capacites})).catch(e => this.signaler(e));
+        capPromise.then(capacites => this.setState({capacites})).catch(e => {
+          this.setState({capacites:{right:false,full:false,erreur:e.message}});
+          this.signaler(e);
+        });
         if (!this.state.schema.length) this.chargerSchemaLocal().catch(e => this.signaler(e));
       }
 
       componentDidUpdate(anciennesProps) {
+        if (this.dialogue && !this.dialogue.open) this.dialogue.showModal();
+        if (!this.state.lien && this.retourLien) {
+          this.retourLien.focus?.();
+          this.retourLien = null;
+        }
         const {schema} = this.props.contexte;
         if (schema.length && schema !== anciennesProps.contexte.schema) this.setState({schema});
       }
 
-      componentWillUnmount() { document.removeEventListener("keydown",this.clavier); }
+      componentWillUnmount() {
+        document.removeEventListener("keydown",this.clavier);
+        this.arreterComptage();
+      }
 
       clavier = e => {
         if (e.key !== "F5" || !this.base || this.base.closest("[hidden]")) return;
         e.preventDefault();
-        if (!e.repeat) this.executer();
+        if (!e.repeat && !this.state.lien && !document.querySelector?.("dialog[open]")) this.executer();
       };
 
       async chargerSchemaLocal() {
@@ -408,8 +461,9 @@
       }
 
       ouvrirLien(lien = null) {
+        this.retourLien = document.activeElement;
         const [g,d] = this.state.modele.tables;
-        this.setState({erreur:"",lien:lien ? {...lien,paires:lien.paires.map(p => ({...p}))} :
+        this.setState({erreur:"",bilan:null,selection:lien?.id ?? null,lien:lien ? {...lien,paires:lien.paires.map(p => ({...p}))} :
           {gauche:g.id,droite:d.id,type:"INNER",paires:[{gauche:"",droite:""}]}});
       }
 
@@ -451,14 +505,53 @@
         // Une modification conserve l’ordre dans lequel les jointures sont assemblées.
         const liens = m.liens.flatMap(l => l.id === lien.id ? [valide] : garde(l) ? [l] : []);
         if (!m.liens.some(l => l.id === lien.id)) liens.push(valide);
-        this.setState({modele:{...m,liens,suivant:lien.id == null ? m.suivant + 1 : m.suivant},lien:null,erreur:""});
+        this.setState({selection:valide.id,modele:{...m,liens,suivant:lien.id == null ? m.suivant + 1 : m.suivant},lien:null,erreur:""});
       };
 
-      changerLien(changes) { this.setState(({lien}) => ({lien:{...lien,...changes}})); }
-
-      supprimerLien(id) {
-        this.setState(({modele:m}) => ({modele:{...m,liens:m.liens.filter(l => l.id !== id)},lien:null,erreur:""}));
+      changerLien(changes) {
+        this.setState(({lien,bilan}) => ({lien:{...lien,...changes},erreur:"",bilan:changes.type ? bilan : null}));
       }
+
+      fermerLien = () => {
+        this.arreterComptage();
+        this.setState({lien:null,erreur:""});
+      };
+
+      supprimerLien(l) {
+        const alias = id => this.state.modele.tables.find(a => a.id === id).alias;
+        if (!window.confirm(t.confirmerSuppression + " " + alias(l.gauche) + " · " + nomType(l.type) + " · " +
+            alias(l.droite) + " ?")) return;
+        this.setState(({modele:m}) => ({modele:{...m,liens:m.liens.filter(r => r.id !== l.id)},
+          selection:null,lien:null,erreur:""}));
+      }
+
+      arreterComptage = () => {
+        const jeton = this.jeton;
+        if (!jeton) return;
+        this.jeton = null;
+        this.setState({comptage:null,bilan:null});
+        demander("modules/jointures/compter",{id:this.props.contexte.session.id,jeton,arreter:true})
+          .catch(e => this.signaler(e));
+      };
+
+      compter = async () => {
+        const {lien:l,modele:m} = this.state;
+        const table = id => m.tables.find(a => a.id === id).nom;
+        const jeton = this.jeton = crypto.randomUUID();
+        this.setState({comptage:jeton,bilan:null,erreur:""});
+        try {
+          const bilan = await demander("modules/jointures/compter",{id:this.props.contexte.session.id,
+            jeton,gauche:table(l.gauche),droite:table(l.droite),paires:l.paires});
+          if (this.jeton === jeton) this.setState({bilan});
+        } catch (e) {
+          if (this.jeton === jeton) this.setState({erreur:e.message});
+        } finally {
+          if (this.jeton === jeton) {
+            this.jeton = null;
+            this.setState({comptage:null});
+          }
+        }
+      };
 
       deplacer(e, a) {
         if (e.button !== 0) return;
@@ -541,7 +634,7 @@
         if (!f) return;
         this.agir(async () => {
           const contenu = await f.text();
-          const reste = {lien:null,nomVue:null,resultats:null,sortie:"resultats",choixTable:""};
+          const reste = {selection:null,lien:null,nomVue:null,resultats:null,sortie:"resultats",choixTable:""};
           if (/\.json$/i.test(f.name)) {
             let etat;
             try { etat = lireEtat(contenu,this.state.schema); } catch { throw Error(t.fichierInvalide); }
@@ -569,33 +662,84 @@
         if (identique || !this.state.sql.trim() || window.confirm(t.texteModifie)) this.setState({mode:"visuel"});
       });
 
+      couleur(id) {
+        const rang = this.state.modele.tables.findIndex(a => a.id === id);
+        return "var(--j2-table-" + rang % 8 + ")";
+      }
+
+      rendreTrait(l,table) {
+        const {selection,schema,modele} = this.state;
+        const g = table(l.gauche), d = table(l.droite);
+        const gauche = g.x <= d.x, sens = gauche ? 1 : -1;
+        const proches = Math.abs(g.x-d.x) < largeurCarte + 36;
+        const x = g.x + (gauche || proches ? largeurCarte : 0);
+        const y = d.x + (!gauche || proches ? largeurCarte : 0);
+        const milieu = proches ? Math.max(x,y) + 56 : (x+y)/2;
+        // Dégager l’étiquette des cartes intercalées ou trop rapprochées.
+        const bas = a => a.y + hauteurEntete + (objet(schema,a.nom)?.colonnes.length || 0)*hauteurColonne;
+        const obstacles = modele.tables.filter(a => a !== g && a !== d &&
+          a.x < Math.max(x,y) && a.x+largeurCarte > Math.min(x,y) &&
+          a.y < Math.max(bas(g),bas(d)) && bas(a) > Math.min(g.y,d.y));
+        const contour = !proches && (Math.abs(x-y)<94 || obstacles.length);
+        const haut = Math.min(g.y,d.y,...obstacles.map(a => a.y));
+        const passage = haut >= 20 ? haut-10 : Math.max(...[g,d,...obstacles].map(bas))+12;
+        const ordonnee = (a,nom) => {
+          const index = objet(schema,a.nom)?.colonnes.findIndex(c => c.nom === nom) ?? -1;
+          return index < 0 ? null : a.y + 1 + hauteurEntete + (index + .5) * hauteurColonne;
+        };
+        const selectionne = l.id === selection;
+        const operation = baseType(l.type);
+        const etiquette = operation + (exclusif(l.type) ? " ≠" : "");
+        const details = l.paires.map(p => colonneLibelle(g,p.gauche) + " = " + colonneLibelle(d,p.droite)).join(" · ");
+        const nom = (l.proposee ? t.proposee + " · " : "") + nomType(l.type) + " · " + details;
+        const extremite = (xx,yy,signe,fleche,couleur) => fleche ?
+          h("polygon",{points:"0,0 11,-6 11,6",transform:"translate("+xx+" "+yy+") scale("+signe+" 1)",fill:couleur}) :
+          h("circle",{cx:xx+3*signe,cy:yy,r:3.5,fill:couleur});
+        const choisir = () => this.setState({selection:l.id});
+        return h("g",{key:l.id,tabindex:0,role:"button","aria-label":nom,"aria-pressed":selectionne,
+          class:"j2-trait" + (l.proposee ? " j2-proposition" : "") + (selectionne ? " j2-selection" : ""),
+          onClick:e => { e.currentTarget.focus(); choisir(); },
+          onDblClick:() => this.ouvrirLien(l),
+          onKeyDown:e => {
+            if (e.key === " ") { e.preventDefault(); choisir(); }
+            if (e.key === "Enter") { e.preventDefault(); this.ouvrirLien(l); }
+          }},
+          h("title",null,nom),
+          l.paires.map((p,i) => {
+            const sg = ordonnee(g,p.gauche), sd = ordonnee(d,p.droite);
+            if (sg === null || sd === null) return null;
+            const mx = milieu + (i % 2 ? 1 : -1) * Math.ceil(i/2)*8, my = (sg+sd)/2;
+            const niveau = contour ? passage : my;
+            const trajet = (origine,h,signe) => "M"+origine+" "+h+" H"+
+              (contour ? origine+signe*18 : mx)+" V"+niveau+" H"+mx;
+            const debut = trajet(x,sg,sens), fin = trajet(y,sd,-sens);
+            const segment = (path,id) => h("path",{d:path,class:"j2-segment",style:{stroke:this.couleur(id)}});
+            return h("g",{key:i},
+              h("path",{d:debut+" "+fin,class:"j2-cible"}),
+              segment(debut,g.id),segment(fin,d.id),
+              extremite(x,sg,proches ? 1 : sens,["LEFT","FULL"].includes(operation),this.couleur(g.id)),
+              extremite(y,sd,proches ? 1 : -sens,["RIGHT","FULL"].includes(operation),this.couleur(d.id)),
+              i ? null : h("g",{class:"j2-etiquette",transform:"translate("+mx+" "+niveau+")"},
+                h("rect",{x:-32,y:-10,width:64,height:20,rx:5}),
+                h("text",{"text-anchor":"middle",y:4},etiquette)));
+          }));
+      }
+
       rendreDiagramme() {
-        const {modele:m,schema,choixTable,lien} = this.state;
+        const {modele:m,schema,choixTable,selection} = this.state;
         const table = id => m.tables.find(a => a.id === id);
-        const largeur = Math.max(0,...m.tables.map(a => a.x + largeurCarte + 28));
+        const actif = m.liens.find(l => l.id === selection);
+        const largeur = Math.max(0,...m.tables.map(a => a.x + largeurCarte + 96));
         const hauteur = Math.max(0,...m.tables.map(a =>
           a.y + hauteurEntete + (objet(schema,a.nom)?.colonnes.length || 0) * hauteurColonne + 24));
-        const chemin = (l,p) => {
-          const g = table(l.gauche), d = table(l.droite);
-          const de = objet(schema,g.nom)?.colonnes.findIndex(c => c.nom === p.gauche) ?? -1;
-          const vers = objet(schema,d.nom)?.colonnes.findIndex(c => c.nom === p.droite) ?? -1;
-          if (de < 0 || vers < 0) return null;
-          const sg = g.y + hauteurEntete + (de + .5) * hauteurColonne;
-          const sd = d.y + hauteurEntete + (vers + .5) * hauteurColonne;
-          const droite = g.x <= d.x;
-          const x = g.x + (droite ? largeurCarte : 0), y = d.x + (droite ? 0 : largeurCarte);
-          const milieu = (x+y)/2;
-          const path = "M" + x + " " + sg + " H" + milieu + " V" + sd + " H" + y;
-          return h("path",{key:l.id + ":" + de + ":" + vers,d:path,class:l.proposee ? "j2-proposition" : "sel"});
-        };
         const cartes = m.tables.map(a => {
           const o = objet(schema,a.nom);
-          return h("div",{key:a.id,class:"carte-table j2-table",style:{left:a.x,top:a.y,width:largeurCarte}},
+          return h("div",{key:a.id,class:"carte-table j2-table",style:{left:a.x,top:a.y,width:largeurCarte,"--j2-table":this.couleur(a.id)}},
             h("div",{class:"ct-entete"},
               h("button",{type:"button",class:"j2-poignee",title:t.deplacer + " · " + a.nom,
                 onPointerDown:e => this.deplacer(e,a)},a.nom),
               Number.isInteger(o?.nombre) ? h("span",{class:"lignes"},formatNombre.format(o.nombre)) : null,
-              bouton("×",() => this.enleverTable(a.id),{"aria-label":t.supprimer + " " + a.alias,title:t.supprimer})),
+              action("supprimer",null,() => this.enleverTable(a.id),{"aria-label":t.supprimer + " " + a.alias,title:t.supprimer})),
             h("div",{class:"j2-alias"},
               saisie(t.aliasTable + " · " + a.nom,a.alias,v => this.mettreTable(a.id,{alias:v}),{title:t.aliasTable})),
             o?.colonnes.map(c => h("div",{key:c.nom,class:"ct-col" + (c.primaire ? " pk" : "")},
@@ -616,12 +760,19 @@
               },c.nom),
               h("span",{class:"type",title:c.type},c.type))));
         });
-        return h("section",{class:"j2-panneau j2-diagramme"},
+        return h("section",{key:"diagramme",class:"j2-panneau j2-diagramme",onKeyDown:e => {
+          if (e.key === "Delete" && actif && !e.repeat && !e.target.closest("input,textarea,select")) {
+            e.preventDefault();
+            this.supprimerLien(actif);
+          }
+        }},
           bande(titre(t.diagramme),h("span",{class:"pousse"}),
             liste(t.choisirTable,choixTable,v => this.setState({choixTable:v}),
               [["",t.choisirTable],...schema.map(o => [o.nom,o.nom])]),
-            bouton(t.ajouter,() => this.poserTable(choixTable),{disabled:!choixTable}),
-            bouton(t.ajouterJointure,() => this.ouvrirLien(),{disabled:m.tables.length < 2})),
+            action("ajouter",t.ajouter,() => this.poserTable(choixTable),{disabled:!choixTable}),
+            action("ajouter",t.ajouterJointure,() => this.ouvrirLien(),{disabled:m.tables.length < 2}),
+            action("modifier",t.modifier,() => this.ouvrirLien(actif),{disabled:!actif}),
+            action("supprimer",t.supprimer,() => this.supprimerLien(actif),{disabled:!actif,"aria-keyshortcuts":"Delete"})),
           h("div",{class:"diagramme j2-plateau",
             onDragOver:e => {
               if (e.dataTransfer.types.includes(objetDnd)) {
@@ -640,25 +791,46 @@
               });
             }},
             h("div",{class:"j2-surface",style:{width:largeur,height:hauteur}},
-              h("svg",{class:"relations","aria-hidden":"true"},
-                m.liens.flatMap(l => l.paires.map(p => chemin(l,p)))),
+              h("svg",{class:"relations","aria-label":t.relations},
+                m.liens.map(l => this.rendreTrait(l,table))),
               cartes,
               !cartes.length ? vide(t.videDiagramme) : null)),
           m.liens.length ? h("div",{class:"j2-liens"},m.liens.map(l => {
             const g = table(l.gauche).alias, d = table(l.droite).alias;
             const source = l.source === "cle" ? t.sourceCle : t.sourceNoms;
-            const texte = g + " " + l.type + " " + d;
+            const texte = g + " " + nomType(l.type) + " " + d;
             const details = l.paires.map(p => g+"."+p.gauche+" = "+d+"."+p.droite).join(" · ");
             return bouton((l.proposee ? t.proposee + " · " : "") + texte,
               () => this.ouvrirLien(l),{key:l.id,title:l.proposee ? source + " · " + details : details,
-                class:"btn btn-discret btn-petit" + (l.proposee ? " j2-proposition" : "")});
-          })) : m.tables.length > 1 ? vide(t.glisserColonnes) : null,
-          lien ? this.rendreLien() : null);
+                "aria-pressed":l.id === selection,class:"btn btn-discret btn-petit" + (l.proposee ? " j2-proposition" : "")});
+          })) : m.tables.length > 1 ? vide(t.glisserColonnes) : null);
       }
 
       rendreLien() {
-        const {lien:l,modele:m,schema,capacites} = this.state;
-        const optionsTables = m.tables.map(a => [String(a.id),a.alias]);
+        const {lien:l,modele:m,schema,capacites,comptage,bilan,erreur,occupe} = this.state;
+        const optionsTables = m.tables.map(a => [String(a.id),nomTable(a)]);
+        const g = m.tables.find(a => a.id === l.gauche), d = m.tables.find(a => a.id === l.droite);
+        const gauche = nomTable(g), droite = nomTable(d);
+        const complet = l.paires.every(p => p.gauche && p.droite);
+        const raison = type => disponible(type,capacites) ? "" : capacites?.erreur || (capacites ? t.indisponible : t.capacites);
+        const choix = type => {
+          let sql = t.completer;
+          if (complet) {
+            try {
+              const paire = {tables:[g,d],liens:[{...l,type,proposee:false}],criteres:[]};
+              sql = generer(paire,schema,{right:true,full:true},true).sql;
+            } catch (e) { sql = e.message; }
+          }
+          const phrase = t.phrases[type].replace(/\{(g|d)\}/g,(_,cle) => cle === "g" ? gauche : droite);
+          return h("label",{key:type,class:"j2-choix" + (l.type === type ? " j2-actif" : "") +
+              (raison(type) ? " j2-indisponible" : "")},
+            h("input",{type:"radio",name:"j2-type-"+this.numero,value:type,checked:l.type === type,
+              disabled:!!raison(type),onChange:() => this.changerLien({type})}),
+            venn(type),
+            h("span",{class:"j2-description"},titre(nomType(type)),h("span",null,phrase),
+              raison(type) ? h("span",{class:"j2-raison"},raison(type)) : null),
+            h("code",{class:"mono"},sql));
+        };
         const champs = id => {
           const a = m.tables.find(a => a.id === id);
           return [["",t.choisirColonne],...(objet(schema,a?.nom)?.colonnes || []).map(c => [c.nom,c.nom])];
@@ -671,26 +843,35 @@
         };
         const changerPaire = (index,cote,v) =>
           this.changerLien({paires:l.paires.map((p,j) => index === j ? {...p,[cote]:v} : p)});
-        return h("div",{class:"j2-edition-lien"},
-          ligne(titre(t.jointure),
-            lib(t.gauche,liste(t.gauche,String(l.gauche),v => changerTable("gauche",v),optionsTables)),
-            lib(t.droite,liste(t.droite,String(l.droite),v => changerTable("droite",v),optionsTables)),
-            liste(t.jointure,l.type,v => this.changerLien({type:v}),types.map(type => {
-              const raison = disponible(type,capacites) ? "" : capacites ? t.indisponible : t.capacites;
-              return [type,raison ? type + " · " + raison : type,raison];
-            }),{class:"liste compacte j2-type-jointure"}),
-            bouton(t.inverser,() => this.changerLien(inverseLien(l)))),
-          l.paires.map((p,i) => ligne(
-            liste(t.colonneGauche,p.gauche,v => changerPaire(i,"gauche",v),champs(l.gauche)),
-            h("span",{"aria-hidden":"true"},"="),
-            liste(t.colonneDroite,p.droite,v => changerPaire(i,"droite",v),champs(l.droite)),
-            bouton("×",() => this.changerLien({paires:l.paires.filter((_,j) => j !== i)}),
-              {"aria-label":t.supprimer,disabled:l.paires.length === 1}))),
-          ligne(bouton(t.paire,() => this.changerLien({paires:[...l.paires,{gauche:"",droite:""}]})),
-            bouton(l.id == null || l.proposee ? t.valider : t.appliquer,this.enregistrerLien,
-              {class:"btn btn-principal btn-petit"}),
-            l.id != null ? bouton(t.supprimer,() => this.supprimerLien(l.id)) : null,
-            bouton(t.annuler,() => this.setState({lien:null,erreur:""}))));
+        const bilanTexte = bilan ? [
+          [t.correspondances,bilan.correspondances],[gauche + " · " + t.sans,bilan.gauche],
+          [droite + " · " + t.sans,bilan.droite]
+        ].map(([label,n]) => h("span",null,label," ",titre(formatNombre.format(n)))) : null;
+        return h("dialog",{class:"j2-edition-lien",ref:e => { this.dialogue = e; },"aria-label":t.jointure,
+            onCancel:e => { e.preventDefault(); this.fermerLien(); }},
+          h("div",{class:"j2-dialogue-titre"},titre(t.jointure),h("span",null,t.portee)),
+          h("div",{class:"j2-corps"},
+            h("fieldset",{class:"j2-paires",disabled:!!comptage},
+              ligne(lib(t.gauche,liste(t.gauche,String(l.gauche),v => changerTable("gauche",v),optionsTables)),
+                lib(t.droite,liste(t.droite,String(l.droite),v => changerTable("droite",v),optionsTables)),
+                bouton(t.inverser,() => this.changerLien(inverseLien(l)))),
+              l.paires.map((p,i) => ligne(
+                liste(t.colonneGauche,p.gauche,v => changerPaire(i,"gauche",v),champs(l.gauche)),
+                h("span",{"aria-hidden":"true"},"="),
+                liste(t.colonneDroite,p.droite,v => changerPaire(i,"droite",v),champs(l.droite)),
+                action("supprimer",null,() => this.changerLien({paires:l.paires.filter((_,j) => j !== i)}),
+                  {"aria-label":t.supprimerPaire+" "+(i+1),title:t.supprimerPaire,disabled:l.paires.length === 1}),
+                i === l.paires.length-1 ? action("ajouter",t.paire,() =>
+                  this.changerLien({paires:[...l.paires,{gauche:"",droite:""}]})) : null))),
+            h("div",{class:"j2-choix-types",role:"radiogroup","aria-label":t.jointure},types.map(choix))),
+          h("div",{class:"j2-pied"},
+            erreur ? h("div",{class:"j2-erreur",role:"alert"},erreur) : null,
+            ligne(comptage ? action("arreter",t.arreter,this.arreterComptage) :
+                action("compter",t.compter,this.compter,{disabled:!complet || occupe}),
+              h("div",{class:"j2-bilan",role:"status"},comptage ? t.comptage : bilanTexte || t.aideCompter),
+              h("span",{class:"pousse"}),bouton(t.annuler,this.fermerLien),
+              action("valider",l.id == null || l.proposee ? t.valider : t.appliquer,this.enregistrerLien,
+                {disabled:!!comptage || !complet || !!raison(l.type)}))));
       }
 
       rendreCriteres() {
@@ -698,7 +879,7 @@
         const champs = m.tables.flatMap(a => (objet(schema,a.nom)?.colonnes || []).map(c => ({a,c})));
         const options = [["",t.choisirColonne],...champs.map(({a,c},i) => [String(i),colonneLibelle(a,c.nom)])];
         const rangs = [t.colonne,t.alias,t.sortie,t.tri,t.ordre,t.filtre,t.valeur,t.combinaison,t.groupe,t.agregat,""];
-        return h("section",{class:"j2-panneau"},
+        return h("section",{key:"criteres-zone",class:"j2-panneau j2-criteres-zone"},
           bande(titre(t.critere),champs.length ? liste(t.choisirColonne,"",v => {
             if (v !== "") this.critere(champs[Number(v)].a.id,champs[Number(v)].c.nom,true,true);
           },options) : null),
@@ -710,7 +891,7 @@
                 const changer = (cle,v) => this.changerCritere(r.id,{[cle]:v});
                 const choix = (libelle,cle,options,extra) => liste(libelle+" · "+nom,r[cle],v => changer(cle,v),options,extra);
                 return h("tr",{key:r.id},
-                  h("td",{class:"mono"},nom),
+                  h("td",{class:"mono j2-reference",style:{"--j2-table":this.couleur(r.table)}},nom),
                   h("td",null,saisie(t.alias+" · "+nom,r.alias,v => changer("alias",v))),
                   h("td",{class:"coche"},coche(t.sortie+" · "+nom,r.sortie,v => changer("sortie",v))),
                   h("td",null,choix(t.tri,"tri",[["",""],["ASC",t.croissant],["DESC",t.decroissant]])),
@@ -724,16 +905,16 @@
                   h("td",null,choix(t.combinaison,"combinaison",[["AND",t.et],["OR",t.ou]],{title:t.aideCombinaison})),
                   h("td",{class:"coche"},coche(t.groupe+" · "+nom,r.groupe,v => changer("groupe",v),{disabled:!!r.agregat})),
                   h("td",null,choix(t.agregat,"agregat",[["",""],...agregats.map(op => [op,op])])),
-                  h("td",null,bouton("×",() => this.changerModele(m => ({...m,criteres:m.criteres.filter(c => c.id !== r.id)})),
+                  h("td",null,action("supprimer",null,() => this.changerModele(m => ({...m,criteres:m.criteres.filter(c => c.id !== r.id)})),
                     {"aria-label":t.supprimer+" "+nom,title:t.supprimer})));
               })))));
       }
 
       rendreSql(sql, probleme) {
         const {mode,parametres} = this.state;
-        return h("section",{class:"j2-panneau j2-sql"},
+        return h("section",{key:"sql",class:"j2-panneau j2-sql"},
           bande(titre(mode === "visuel" ? t.sql : t.texte),h("span",{class:"pousse"}),
-            bouton(mode === "visuel" ? t.versTexte : t.versVisuel,this.basculer),
+            action("modifier",mode === "visuel" ? t.versTexte : t.versVisuel,this.basculer),
             bouton(t.copierSql,() => this.agir(async () => {
               await navigator.clipboard.writeText(sql);
               this.setState({info:t.copie});
@@ -818,7 +999,7 @@
         const onglet = (id,nom) => bouton(nom,() => this.setState({sortie:id}),{
           class:"btn btn-petit " + (sortie === id ? "btn-principal" : "btn-discret"),"aria-pressed":sortie === id
         });
-        return h("section",{class:"j2-panneau j2-resultats"},
+        return h("section",{key:"resultats",class:"j2-panneau j2-resultats"},
           bande(onglet("resultats",t.resultats),onglet("messages",t.messages),
             h("span",{class:"pousse"}),h("span",{role:"status"},occupe && !jeu ? t.enCours : resume)),
           sortie === "messages" ? h("div",{class:"j2-messages",role:"status"},erreur || resume) :
@@ -848,9 +1029,9 @@
         const lectureSeule = session.lectureSeule || capacites?.lectureSeule;
         const sansRequete = occupe || !sql.trim();
         return h("div",{class:"j2-outils"},
-          ligne(bouton(t.executer,this.executer,{class:"btn btn-principal btn-petit",title:t.raccourci,
+          ligne(action("executer",t.executer,this.executer,{title:t.raccourci,
               "aria-keyshortcuts":"F5",disabled:sansRequete}),
-            bouton(t.arreter,() => this.agir(() => demander("interrompre",{id:session.id})),{disabled:!occupe}),
+            action("arreter",t.arreter,() => this.agir(() => demander("interrompre",{id:session.id})),{disabled:!occupe}),
             lib(t.plafond,saisie(t.plafond,plafond,v => this.setState({plafond:v}),{type:"number",min:1,max:100000,step:1})),
             h("span",{class:"pousse"}),
             h("input",{type:"file",accept:".sql,.json",hidden:true,onChange:this.ouvrirFichier,ref:e => { this.choisirFichier = e; }}),
@@ -871,8 +1052,37 @@
             h("span",null,t.confirmerVue),
             h("button",{type:"submit",class:"btn btn-principal btn-petit",disabled:sansRequete},t.creerVue),
             bouton(t.annuler,() => this.setState({nomVue:null}))) : null,
-          erreur ? h("div",{class:"j2-erreur",role:"alert"},erreur,
+          erreur && !this.state.lien ? h("div",{class:"j2-erreur",role:"alert"},erreur,
             bouton("×",() => this.setState({erreur:""}),{"aria-label":t.fermer,title:t.fermer})) : null);
+      }
+
+      separateur(i,nom,cle) {
+        const tailles = this.state[cle];
+        const debut = tailles[i], total = debut + tailles[i+1], min = 12, max = total-min;
+        const regler = valeur => {
+          const avant = Math.min(max,Math.max(min,Math.round(valeur)));
+          const suite = tailles.slice();
+          suite.splice(i,2,avant,total-avant);
+          this.setState({[cle]:suite});
+        };
+        return h("div",{key:cle+i,role:"separator",tabIndex:0,class:"j2-separateur",title:t.redimensionner,
+          "aria-label":nom,"aria-orientation":"horizontal","aria-valuenow":debut,"aria-valuemin":min,"aria-valuemax":max,
+          onKeyDown:e => {
+            const pas = e.shiftKey ? 5 : 1;
+            const valeur = {ArrowUp:debut-pas,ArrowDown:debut+pas,Home:min,End:max}[e.key];
+            if (valeur === undefined) return;
+            e.preventDefault();
+            regler(valeur);
+          },
+          onPointerDown:e => {
+            if (e.button !== 0) return;
+            const cible = e.currentTarget, y = e.clientY;
+            const hauteur = cible.parentNode.clientHeight - (tailles.length-1)*8;
+            cible.setPointerCapture(e.pointerId);
+            cible.onpointermove = evt => regler(debut+(evt.clientY-y)*100/hauteur);
+            cible.onlostpointercapture = () => { cible.onpointermove = null; };
+          }
+        });
       }
 
       render() {
@@ -881,10 +1091,19 @@
         if (mode === "visuel") {
           try { sql = this.visuel().sql; } catch (e) { sql = ""; probleme = e.message; }
         }
+        const visuel = mode === "visuel";
+        const cle = visuel ? "tailles" : "taillesTexte";
+        const lignes = this.state[cle].map(n => "minmax(0," + n + "fr)").join(" 8px ");
+        const panneaux = [
+          ...(visuel ? [this.rendreDiagramme(),this.separateur(0,t.diagramme+" / "+t.critere,cle),
+            this.rendreCriteres(),this.separateur(1,t.critere+" / "+t.sql,cle)] : []),
+          this.rendreSql(sql,probleme),this.separateur(visuel ? 2 : 0,(visuel ? t.sql : t.texte)+" / "+t.resultats,cle),
+          this.rendreResultats()
+        ];
         return h("section",{class:"j2-concepteur"},
-          this.rendreOutils(sql),mode === "visuel" ? this.rendreDiagramme() : null,
-          mode === "visuel" ? this.rendreCriteres() : null,
-          this.rendreSql(sql,probleme),this.rendreResultats());
+          this.rendreOutils(sql),
+          h("div",{class:"j2-espaces"+(visuel ? "" : " j2-texte"),style:{gridTemplateRows:lignes}},panneaux),
+          this.state.lien ? this.rendreLien() : null);
       }
     }
 

@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 param(
-    [string]$Travail="$PSScriptRoot\..\.travail\j3-requete",
+    [string]$Travail="$PSScriptRoot\..\.travail\j4-requete",
     [string]$Script="$Travail\PS-SQLITE.ps1",
     [ValidateRange(8781,8784)][int]$Port=8783,
     [ValidateRange(8781,8784)][int]$PortEdge=8784
@@ -29,7 +29,7 @@ $action=@'
   editeur.dispatchEvent(new Event("input",{bubbles:true}));
   document.dispatchEvent(new KeyboardEvent("keydown",{key:"F5",cancelable:true,bubbles:true}));
   await attendre(()=>fenetre.querySelectorAll(".grille tbody td.num").length===10 &&
-    document.querySelector(".barre-etat.etat-transaction"),"Résultats ou état de transaction absents.");
+    !fenetre.querySelector(".req-execution") && document.querySelector(".barre-etat.etat-transaction"),"Résultats ou état de transaction absents.");
   bouton(fenetre,"Messages").click();
   if (fenetre.querySelectorAll(".req-messages li").length!==3 || fenetre.querySelector(".req-echec"))
     throw Error("Bilan inattendu.");
@@ -37,3 +37,42 @@ $action=@'
 })()
 '@
 & "$PSScriptRoot\Capturer.ps1" -Port $Port -PortEdge $PortEdge -Travail $Travail -Script $Script -Nom 'j3-requete' -Action $action -Attendre 'document.querySelector(".req-jeux:not([hidden]) .grille")'
+
+# Deuxième image pendant une lecture réelle. La première grille précède le calcul long.
+$enCours=@'
+(async()=>{
+  const attendre=async test=>{
+    for(let i=0;i<200;i++){
+      if(test())return;
+      await new Promise(ok=>setTimeout(ok,40));
+    }
+    throw Error("Exécution ou coloration absente.");
+  };
+  const nouveau=[...document.querySelectorAll(".barre-outils button")].find(b=>b.textContent.trim()==="Nouvelle requête");
+  for(let i=1;i<=3;i++){
+    nouveau.click();
+    await attendre(()=>document.querySelectorAll(".req-fenetre").length===i);
+  }
+  const zone=document.querySelector(".document-contenu:not([hidden]) .req-fenetre");
+  const editeur=zone.querySelector("textarea");
+  editeur.value=[
+    "-- Répartition des clients par ville",
+    "SELECT ville, COUNT(*) AS effectif, ROUND(AVG(id), 2) AS moyenne",
+    "FROM clients",
+    "WHERE ville <> 'Paris'",
+    "GROUP BY ville",
+    "ORDER BY effectif DESC;",
+    "",
+    "-- Calcul en cours sur la même connexion",
+    "WITH RECURSIVE suite(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM suite WHERE n < 100000000)",
+    "SELECT SUM(n) FROM suite;"
+  ].join("\n");
+  editeur.dispatchEvent(new Event("input",{bubbles:true}));
+  document.dispatchEvent(new KeyboardEvent("keydown",{key:"F5",cancelable:true,bubbles:true}));
+  await attendre(()=>zone.querySelector(".sql-mot") && zone.querySelector(".sql-gouttiere").textContent.includes("10")
+    && zone.querySelector(".req-execution .rotation-sql") && document.querySelector(".onglet-doc.actif .rotation-sql")
+    && zone.querySelector(".grille tbody td.num"));
+  await new Promise(ok=>setTimeout(ok,400));
+})()
+'@
+& "$PSScriptRoot\Capturer.ps1" -Port $Port -PortEdge $PortEdge -Travail $Travail -Script $Script -Nom 'j4-requete' -Action $enCours -Attendre 'document.querySelector(".req-execution .rotation-sql")'

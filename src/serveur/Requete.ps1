@@ -35,6 +35,7 @@ function Get-PsSqliteChemin([string]$Chemin) {
 function Get-PsSqliteDossier([string]$Chemin,[string]$Type = 'bases',[switch]$ParentSiFichier) {
     $extensions = switch ($Type) {
         'bases' { '.db','.db3','.sqlite','.sqlite3' }
+        'sql' { '.sql','.txt' }
         'csv' { '.csv','.tsv','.txt' }
         default { throw 'Type de fichiers inconnu.' }
     }

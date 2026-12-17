@@ -171,4 +171,117 @@ DROP TABLE objets;
         $a=Ouvrir-Onglet
         (Executer-Onglet 'SELECT * FROM objets').jeux[0].nombre | Should -Be 0
     }
+
+    It 'diffuse sans plafond, clôt chaque jeu et libère la lecture avant une écriture concurrente' {
+        $sql='WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3107) SELECT i FROM n, (SELECT count(*) FROM objets); SELECT * FROM objets;'
+        $corps=@{id=$base.id;onglet=$a.id;sql=$sql;flux=$true}
+        $r=Invoke-PsSqliteSimulation $etat /api/modules/requete/executer ($corps|ConvertTo-Json)
+        $r.ContentType | Should -Match 'ndjson'
+        $lots=@($r.Texte.Trim().Split([char]10) | ForEach-Object { ConvertFrom-Json $_ })
+        $lots.Count | Should -BeGreaterThan 6
+        $lots[0].lignes.Count | Should -BeLessOrEqual 512
+        $lots[-2].lignes[-1][0] | Should -Be 3107
+        $lots[-1].jeux.Count | Should -Be 2
+        $lots[-1].jeux[0].nombre | Should -Be 3107
+        $lots[-1].jeux[0].plafondAtteint | Should -BeFalse
+        $lots[-1].jeux[1].nombre | Should -Be 0
+        $lots[-1].acces | Should -Be 0
+        $b=Ouvrir-Onglet
+        (Executer-Onglet 'INSERT INTO objets VALUES(1)' @{} $b).messages[0].modifications | Should -Be 1
+        $corps.plafond=51
+        $r=Invoke-PsSqliteSimulation $etat /api/modules/requete/executer ($corps|ConvertTo-Json)
+        ($r.Texte.Trim().Split([char]10)[-1]|ConvertFrom-Json).jeux[0].plafondAtteint | Should -BeTrue
+    }
+
+    It 'arrête une diffusion en cours, libère le verrou et réutilise la connexion' {
+        $b=Ouvrir-Onglet
+        $sql='WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT i FROM n, (SELECT count(*) FROM objets)'
+        $ctx=New-PsSqliteSimulation $etat /api/modules/requete/executer (@{id=$base.id;onglet=$a.id;flux=$true;sql=$sql}|ConvertTo-Json)
+        $ps=[PowerShell]::Create()
+        try {
+            $null=$ps.AddScript($requete).AddArgument($ctx).AddArgument($etat)
+            $travail=$ps.BeginInvoke()
+            $chrono=[Diagnostics.Stopwatch]::StartNew()
+            while (!$ctx.Response.OutputStream.Length -and !$travail.IsCompleted -and $chrono.Elapsed.TotalSeconds -lt 6) { Start-Sleep -Milliseconds 10 }
+            $ctx.Response.OutputStream.Length | Should -BeGreaterThan 0
+            (Invoke-PsSqliteJson $etat /api/modules/requete/interrompre @{id=$base.id;onglet=$a.id}).interrompu | Should -BeTrue
+            $travail.AsyncWaitHandle.WaitOne(5000) | Should -BeTrue
+            $null=$ps.EndInvoke($travail)
+            $fin=[Text.Encoding]::UTF8.GetString($ctx.Response.OutputStream.ToArray()).Trim().Split([char]10)[-1]|ConvertFrom-Json
+            $fin.messages[0].code | Should -Be 9
+            $fin.acces | Should -Be 0
+            (Executer-Onglet 'INSERT INTO objets VALUES(2)' @{} $b).messages[0].modifications | Should -Be 1
+            (Executer-Onglet 'SELECT 42').jeux[0].nombre | Should -Be 1
+        } finally {
+            $null=$etat.Sessions[$base.id].TrouverRequete($a.id).Interrompre()
+            $ps.Dispose()
+        }
+    }
+
+    It 'ouvre les encodages SQL, demande confirmation et limite les extensions' {
+        $f=Join-Path $TestDrive 'requête.sql'
+        $idFichier=@{id=$base.id;onglet=$a.id;chemin=$f}
+        $texte="SELECT 'été €'"
+        foreach ($enc in [Text.UTF8Encoding]::new($false),[Text.Encoding]::UTF8,[Text.Encoding]::Unicode,
+            [Text.Encoding]::BigEndianUnicode,[Text.UnicodeEncoding]::new($false,$false),[Text.Encoding]::GetEncoding(1252)) {
+            [IO.File]::WriteAllText($f,$texte,$enc)
+            (Invoke-PsSqliteJson $etat /api/modules/requete/lire-fichier $idFichier).texte | Should -BeExactly $texte
+        }
+        $liste=Invoke-PsSqliteSimulation $etat /api/dossier -Parametres @{chemin=$TestDrive;type='sql'}
+        ($liste.Texte | ConvertFrom-Json).entrees.nom | Should -Contain 'requête.sql'
+        $idFichier.texte="SELECT 'où'"
+        (Invoke-PsSqliteJson $etat /api/modules/requete/enregistrer $idFichier).confirmer | Should -BeTrue
+        (Invoke-PsSqliteJson $etat /api/modules/requete/lire-fichier $idFichier).texte | Should -BeExactly $texte
+        $idFichier.remplacer='true'
+        { Invoke-PsSqliteJson $etat /api/modules/requete/enregistrer $idFichier } | Should -Throw '*400*'
+        $idFichier.remplacer=$true
+        $null=Invoke-PsSqliteJson $etat /api/modules/requete/enregistrer $idFichier
+        [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f)) | Should -BeExactly $idFichier.texte
+        $idFichier.chemin="$f.txt"
+        $null=Invoke-PsSqliteJson $etat /api/modules/requete/enregistrer $idFichier
+        [IO.File]::ReadAllText("$f.txt") | Should -BeExactly $idFichier.texte
+        foreach ($p in "$f.ps1","$f.db",($f+':x.sql')) {
+            $idFichier.chemin=$p
+            { Invoke-PsSqliteJson $etat /api/modules/requete/enregistrer $idFichier } | Should -Throw '*400*'
+        }
+    }
+
+    It "limite les vues à une sélection et préserve la vue en cas d’échec" {
+        $v=@{id=$base.id;nom='v';sql='/* début */ WITH x AS (SELECT 1) SELECT * FROM x; -- fin'}
+        $null=Invoke-PsSqliteJson $etat /api/modules/requete/vue $v
+        foreach ($sql in 'DELETE FROM objets','WITH x AS (SELECT 1) DELETE FROM objets RETURNING x','SELECT 1; DROP TABLE objets','PRAGMA user_version','VALUES(1)') {
+            $v.sql=$sql
+            { Invoke-PsSqliteJson $etat /api/modules/requete/vue $v } | Should -Throw '*400*'
+        }
+        $v.sql='SELECT * FROM v'
+        $v.version=(Invoke-PsSqliteJson $etat /api/modules/requete/vue $v).version
+        { Invoke-PsSqliteJson $etat /api/modules/requete/vue $v } | Should -Throw '*400*'
+        (Executer-Onglet 'SELECT * FROM v').jeux[0].lignes[0][0] | Should -Be 1
+        $v.id=(Invoke-PsSqliteJson $etat /api/ouvrir @{chemin=$chemin;lectureSeule=$true}).id
+        { Invoke-PsSqliteJson $etat /api/modules/requete/vue $v } | Should -Throw '*403*'
+    }
+
+    It 'signale les citations avant remplacement et renommage et rétablit le déclencheur' {
+        $v=@{id=$base.id;nom='v';sql='SELECT 1 AS x'}
+        $null=Invoke-PsSqliteJson $etat /api/modules/requete/vue $v
+        $null=Executer-Onglet 'CREATE VIEW autre AS SELECT * FROM [V]; CREATE TRIGGER suivi INSTEAD OF INSERT ON v BEGIN INSERT INTO objets VALUES(new.x); END;'
+        (Executer-Onglet 'ALTER TABLE v RENAME TO suite').messages[0].erreur | Should -Match 'view'
+        $v.sql='SELECT 2 AS x'
+        $r=Invoke-PsSqliteJson $etat /api/modules/requete/vue $v
+        $r.dependances | Should -Contain 'Vue autre'
+        $r.dependances | Should -Contain 'Déclencheur suivi'
+        (Executer-Onglet 'SELECT x FROM autre').jeux[0].lignes[0][0] | Should -Be 1
+        $v.version=$r.version
+        $null=Invoke-PsSqliteJson $etat /api/modules/requete/vue $v
+        (Executer-Onglet 'SELECT x FROM autre').jeux[0].lignes[0][0] | Should -Be 2
+        $v=@{id=$base.id;ancien='v';nom='v"ue'}
+        $r=Invoke-PsSqliteJson $etat /api/modules/requete/vue $v
+        $r.confirmer | Should -BeTrue
+        $r.dependances | Should -Contain 'Vue autre'
+        $v.version=$r.version
+        $null=Invoke-PsSqliteJson $etat /api/modules/requete/vue $v
+        $r=Executer-Onglet 'INSERT INTO "v""ue" VALUES(32); SELECT * FROM objets; SELECT * FROM "v""ue"'
+        $r.jeux[0].lignes[0][0] | Should -Be '32'
+        $r.jeux[1].lignes[0][0] | Should -Be 2
+    }
 }
