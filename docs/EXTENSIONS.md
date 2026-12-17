@@ -80,6 +80,27 @@ Une action fournit `libelle`, éventuellement `icone`, et `executer(contexte)`, 
 
 Le mode `enregistrer` propose un champ de nom dans le dossier courant. Par exemple, `await contexte.choisirFichier({type:"sql",mode:"enregistrer",nom:"Analyse.sql"})` renvoie un chemin ou `null`. La route d’écriture du module reste responsable du contrôle du chemin et de la confirmation du remplacement.
 
+### Ordre et sous-menus de l’explorateur
+
+Le socle trie les actions visibles de `menuContextuel` par `groupe` numérique croissant (100 par défaut), puis par `ordre` numérique croissant (0 par défaut), puis par libellé en français. Un trait sépare deux groupes visibles. Réservez 10 aux lectures, 20 à l’édition, 30 aux scripts, 40 aux outils, 50 au renommage et à la suppression, 60 à l’actualisation. Une action sans groupe, comme « À propos de PS-SQLITE », reste en fin de menu.
+
+Fournissez `sousMenu` à la place de `executer` pour ouvrir un second niveau. Ses entrées suivent les mêmes règles de visibilité, de disponibilité et de tri avec le contexte du parent. Une action indisponible peut donner une infobulle par `raison(contexte)`. À défaut, le socle signale la lecture seule de la session ou une indisponibilité générale. Ne mettez aucune écriture dans les prédicats.
+
+```js
+menuContextuel:[{
+  groupe:30, ordre:10, libelle:t.scripts, icone:"script",
+  visible:c=>!!c.objet && !c.colonne,
+  sousMenu:[
+    {ordre:10, libelle:"CREATE", executer:c=>generer(c,"CREATE")},
+    {ordre:20, libelle:"INSERT", visible:c=>c.objet.type==="table", executer:c=>generer(c,"INSERT")}
+  ]
+}]
+```
+
+Le clic droit et Maj+F10 placent le focus sur la première commande disponible. Haut et Bas parcourent les commandes disponibles en boucle. Début et Fin vont aux extrémités. Droite, Entrée ou Espace ouvrent le sous-menu, Gauche revient au parent. Entrée ou Espace active la commande choisie. Échap ferme un niveau et restaure le focus. Tab ferme le menu.
+
+Par défaut, un document ouvert par une action du menu reste associé à l’objet ciblé. L’option `objet` de `ouvrirDocument` permet d’indiquer un autre objet ou `null`. Après une suppression ou un renommage réussi, appelez `contexte.signalerObjet(objet, nouveauNom)` avec `null` pour la suppression, puis `await contexte.actualiserSchema()`. Les onglets associés à cet objet dans cette session affichent un avertissement et gardent leur contenu.
+
 ## Éditeur SQL partagé
 
 La page charge `editeur-sql.js` et `editeur-sql.css` avant les modules. Gardez une instance par document. Sa zone parente doit lui donner une hauteur, par exemple dans une colonne flex avec `min-height:0`. La sélection, le presse-papiers et l’annulation restent ceux de la zone de texte native. La couche colorée et la gouttière suivent son défilement. Les fonctions de la DLL sont ajoutées à la liste courante à partir de `function_list`.

@@ -370,7 +370,7 @@
   PSModules.enregistrer(module, {
     barreOutils:[{icone:"importer", libelle:t.titre,
       desactive:c => !c.session || c.session.lectureSeule, executer:c => ouvrir(c)}],
-    menuContextuel:[{icone:"importer", libelle:t.actionTable,
+    menuContextuel:[{groupe:40,ordre:10,icone:"importer", libelle:t.actionTable,
       visible:c => c.objet?.type === "table" && !c.colonne,
       desactive:c => c.session.lectureSeule, executer:c => ouvrir(c, c.objet.nom)}],
     onglets:{assistant:{titre:t.titre, icone:"importer", rendre:props => h(AssistantCsv, props)}}

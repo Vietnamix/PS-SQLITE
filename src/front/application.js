@@ -79,9 +79,9 @@ function ouvrirDocument(module, type, options, session) {
   const definition=PSModules.modules().find(([id])=>id===module)?.[1].onglets?.[type];
   if (!definition) throw Error(T.ongletInconnu);
   const cle=options.id ?? type;
-  let doc=documents.find(d=>d.module===module && d.type===type && d.cle===cle && d.session?.id===session?.id);
+  let doc=documents.find(d=>d.module===module && d.type===type && d.cle===cle && !d.avis && d.session?.id===session?.id);
   if (!doc) {
-    doc={module,type,cle,session,definition,id:++prochainDocument,titre:options.titre ?? definition.titre,donnees:options.donnees};
+    doc={module,type,cle,session,definition,objet:options.objet,id:++prochainDocument,titre:options.titre ?? definition.titre,donnees:options.donnees};
     documents.push(doc);
   }
   documentActif=doc.id;
@@ -150,11 +150,18 @@ function retirerDocument(id) {
     documentActif=voisin?.session && voisin.session!==active ? null : voisin?.id ?? null;
   }
 }
-function contexteModule(module, cible={session:active}, doc) {
+function contexteModule(module, cible={session:active}, doc, depuisMenu=false) {
   const {session}=cible;
   const id=session?.id;
   return {capacites:cap,schema:session?.id===active?.id ? schema : [],...cible,
     h,html,Grille,api,choisirFichier,actualiserDocument:rendre,
+    signalerObjet:(objet,nouveau)=>{
+      for (const d of documents) {
+        if (d.session?.id!==id || d.objet?.nom!==objet.nom || d.objet.type!==objet.type) continue;
+        d.avis=(nouveau?T.objetRenomme:T.objetSupprime)+" « "+objet.nom+" »"+(nouveau?" → « "+nouveau+" »":"")+". "+T.verifierObjet;
+      }
+      rendre();
+    },
     titreDocument:(id,titre)=>{
       const cible=documents.find(d=>d.id===id && d.module===module);
       if (cible && !cible.renomme) { cible.titre=titre; rendre(); }
@@ -180,32 +187,103 @@ function contexteModule(module, cible={session:active}, doc) {
       return schema;
     },
     televerser: (fichier,id=session?.id)=>api("televerser?id="+encodeURIComponent(id || ""),fichier,true),
-    ouvrirDocument: (type,options={})=>ouvrirDocument(module,type,options,options.associerSession===false ? null : session),
+    ouvrirDocument: (type,options={})=>ouvrirDocument(module,type,{objet:depuisMenu?cible.objet:null,...options},options.associerSession===false ? null : session),
     fermerDocument: (id=doc?.id)=>fermerDocument(id)
   };
 }
 function actionsModules(emplacement,cible) {
   return PSModules.modules().flatMap(([module,definition])=>{
-    const contexte=contexteModule(module,cible);
+    const contexte=contexteModule(module,cible,null,emplacement==="menuContextuel");
     return (definition[emplacement] || []).filter(a=>!a.visible || a.visible(contexte))
       .map(a=>({a,contexte}));
   });
 }
+function trierMenu(actions) {
+  return actions.sort(({a},{a:b})=>(a.groupe??100)-(b.groupe??100) ||
+    (a.ordre??0)-(b.ordre??0) || a.libelle.localeCompare(b.libelle,"fr"));
+}
 function ouvrirMenu(e,cible) {
-  afficherMenu(e,actionsModules("menuContextuel",cible));
+  afficherMenu(e,trierMenu(actionsModules("menuContextuel",cible)));
+}
+function placerMenu(element,x,y) {
+  element.style.left=Math.max(0,Math.min(x,innerWidth-element.offsetWidth))+"px";
+  element.style.top=Math.max(0,Math.min(y,innerHeight-element.offsetHeight))+"px";
+}
+function boutonsMenu(element) {
+  return [...element.querySelectorAll("button")].filter(b=>!b.disabled);
 }
 function afficherMenu(e,actions) {
   if (!actions.length) return;
   e.preventDefault();
   const ancre=e.currentTarget, limites=ancre.getBoundingClientRect();
-  menu={actions,ancre,x:e.clientX || limites.left,y:e.clientY || limites.bottom};
+  menu={actions,ancre};
   rendre();
   const element=document.getElementById("menu-modules");
-  if (element) {
-    element.style.left=Math.max(0,Math.min(menu.x,innerWidth-element.offsetWidth))+"px";
-    element.style.top=Math.max(0,Math.min(menu.y,innerHeight-element.offsetHeight))+"px";
-    element.querySelector("button:not(:disabled)")?.focus();
+  placerMenu(element,e.clientX || limites.left,e.clientY || limites.bottom);
+  boutonsMenu(element)[0]?.focus();
+}
+function sousMenu(item,bouton,focus) {
+  if (menu.parent!==bouton) {
+    menu.declencheur=item;
+    menu.parent=bouton;
+    menu.enfants=trierMenu(item.a.sousMenu.filter(a=>!a.visible || a.visible(item.contexte))
+      .map(a=>({a,contexte:item.contexte})));
+    rendre();
   }
+  const enfant=document.getElementById("sous-menu-modules");
+  const rect=bouton.getBoundingClientRect();
+  placerMenu(enfant,rect.right+enfant.offsetWidth<=innerWidth ? rect.right : rect.left-enfant.offsetWidth,rect.top);
+  if (focus) boutonsMenu(enfant)[0]?.focus();
+}
+function replierMenu(focus) {
+  if (!menu.parent) return;
+  const parent=menu.parent;
+  menu.parent=menu.enfants=menu.declencheur=null;
+  rendre();
+  if (focus) parent.focus();
+}
+function rendreMenu(actions,enfant=false) {
+  return h("div",{id:enfant?"sous-menu-modules":"menu-modules",class:"menu-modules",role:"menu",
+    "aria-label":enfant?menu.parent.title:T.actionsObjet},
+    actions.flatMap((item,i)=>{
+      const {a,contexte}=item;
+      const disabled=!!a.desactive?.(contexte);
+      const titre=disabled ? a.raison?.(contexte) ||
+        (contexte?.session?.lectureSeule || contexte?.capacites?.lectureSeule ? T.baseLecture : T.indisponible) : a.libelle;
+      return [i>0 && (a.groupe??100)!==(actions[i-1].a.groupe??100) && h("div",{role:"separator"}),
+        h("button",{type:"button",class:"btn btn-discret",role:"menuitem",tabIndex:-1,disabled,title:titre,
+          "aria-label":a.libelle,"aria-haspopup":a.sousMenu?"menu":undefined,
+          "aria-expanded":a.sousMenu?menu.declencheur===item:undefined,
+          onMouseEnter:enfant?undefined:e=>{
+            if (a.sousMenu && !disabled) sousMenu(item,e.currentTarget,false);
+            else replierMenu(false);
+          },
+          onClick:action(e=>{
+            if (disabled) return;
+            if (a.sousMenu) return sousMenu(item,e.currentTarget,true);
+            fermerMenu(true);
+            return a.executer(contexte);
+          })},ic(a.icone || "grille"),a.libelle)];
+    }));
+}
+function clavierMenu(e) {
+  if (!["ArrowDown","ArrowUp","ArrowLeft","ArrowRight","Home","End","Enter"," ","Escape","Tab"].includes(e.key)) return;
+  e.preventDefault();
+  const enfant=menu.enfants && document.getElementById("sous-menu-modules");
+  const dansEnfant=enfant && boutonsMenu(enfant).includes(document.activeElement);
+  const boutons=boutonsMenu(dansEnfant?enfant:document.getElementById("menu-modules"));
+  const i=boutons.indexOf(document.activeElement), n=boutons.length;
+  if (e.key==="Tab") return fermerMenu(true);
+  if (e.key==="Escape") return enfant?replierMenu(true):fermerMenu(true);
+  if (e.key==="ArrowLeft") return replierMenu(true);
+  if (e.key==="ArrowRight") {
+    if (boutons[i]?.getAttribute("aria-haspopup")==="menu") boutons[i].click();
+    return;
+  }
+  if (e.key==="Enter" || e.key===" ") return boutons[i]?.click();
+  if (!dansEnfant) replierMenu(false);
+  const j={Home:0,End:n-1,ArrowDown:(i+1)%n,ArrowUp:(i+n-1)%n}[e.key];
+  boutons[j]?.focus();
 }
 function fermerMenu(rendreFocus=false) {
   if (!menu) return;
@@ -217,11 +295,11 @@ function fermerMenu(rendreFocus=false) {
 document.addEventListener("pointerdown",e=>{
   const reglages=document.querySelector?.(".reglages-onglets[open]");
   if (reglages && !reglages.contains(e.target)) reglages.open=false;
-  if (menu && !e.target.closest("#menu-modules")) fermerMenu();
+  if (menu && !e.target.closest(".menu-modules")) fermerMenu();
 });
 document.addEventListener("keydown",e=>{
-  if (e.key==="Escape" && menu) fermerMenu(true);
-  if (arrete || e.defaultPrevented || menu || choixFichier || fermeture || document.querySelector?.("dialog[open]")) return;
+  if (menu) return clavierMenu(e);
+  if (arrete || e.defaultPrevented || choixFichier || fermeture || document.querySelector?.("dialog[open]")) return;
   const doc=documents.find(d=>d.id===documentActif);
   if (doc?.definition.clavier?.(e,doc.donnees)) { e.preventDefault(); return; }
   for (const {a,contexte} of actionsModules("barreOutils",{session:active,objet:selection,schema})) {
@@ -566,7 +644,7 @@ function Onglets() {
     ...(doc?gestesOnglet(doc):{})},
     h("button",{type:"button",role:"tab",id:"onglet-"+(id ?? "socle"),"aria-selected":id===documentActif,
       "aria-controls":"document-"+(id ?? "socle"),class:"onglet-selection",
-      title:nom,onClick:action(async()=>{
+      title:doc?.avis||nom,onClick:action(async()=>{
         if (attente || fermeture) return;
         if (doc?.session && doc.session!==active) await choisir(doc.session);
         documentActif=id;
@@ -574,6 +652,7 @@ function Onglets() {
         montrerOnglet(id);
       })},etat.execution?h("span",{key:"execution",class:"rotation-sql",title:etat.execution,"aria-label":etat.execution}):ic(icone),
       etat.transaction && h("span",{class:"pastille-transaction",title:etat.transaction,"aria-label":etat.transaction}),
+      doc?.avis && h("strong",{title:doc.avis},"!"),
       h("span",{class:"nom",onDblClick:doc?()=>renommerOnglet(doc):undefined},nom),etat.modifie && "*"),
     doc && btn("fermer",T.fermerOnglet+" "+nom,()=>fermerDocument(id),"btn-icone btn-petit"));
   const choix=(libelle,cle,a,b)=>h("label",null,libelle,
@@ -625,13 +704,10 @@ function rendre() {
         active?Travail():Accueil()),
       documents.map(d=>h("div",{id:"document-"+d.id,key:d.id,role:"tabpanel","aria-labelledby":"onglet-"+d.id,
         class:"document-contenu",hidden:documentActif!==d.id},
+        d.avis && h("div",{class:"avis-objet",role:"alert"},d.avis),
         h(d.definition.rendre,{contexte:contexteModule(d.module,{session:d.session,schema:active===d.session?schema:[]},d),donnees:d.donnees}))))),
-    menu && h("div",{id:"menu-modules",class:"menu-modules","aria-label":T.actionsObjet,
-      style:{left:menu.x,top:menu.y}},
-      menu.actions.map(({a,contexte})=>btn(a.icone || "grille",a.libelle,()=>{
-        fermerMenu(true);
-        return a.executer(contexte);
-      },"btn-discret",a.desactive?.(contexte)))),
+    menu && rendreMenu(menu.actions),
+    menu?.enfants && rendreMenu(menu.enfants,true),
     h("footer",{class:"barre-etat"+(etat.transaction?" etat-transaction":erreur?" etat-erreur":base?.lectureSeule?" etat-lecture-seule":"")},
       stat(attente?T.charger:base?T.connecte:T.pret),base&&stat(base.nom,"nom-base tronque"),base&&stat(mode(base)),
       etat.statut && stat(etat.statut,"fort"),stat(base?.chemin||location.host,"chemin tronque"),stat(T.sqlite+" "+cap.sqlite),

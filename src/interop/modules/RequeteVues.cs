@@ -2,6 +2,7 @@ namespace PsSqlite {
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 
 public sealed partial class Session {
     public string ModifierVue(string nom, string ancien, string sql, long? confirmation) {
@@ -85,43 +86,67 @@ public sealed partial class Connexion {
         using (var instruction = Preparer(sql)) instruction.Avancer();
     }
 
-    internal string ModifierVue(string nom,string ancien,string sql,long? confirmation) {
+    // Le nom est imposé par l’onglet. Conserver la liste facultative des colonnes.
+    string AnalyserVue(string sql,string nom,out string selection,out int debut) {
+        if (String.IsNullOrWhiteSpace(sql) || sql.Contains("\0")) throw new ArgumentException("SQL vide ou invalide.");
+        int fin = FinSql(sql,DebutSql(sql,0));
+        if (DebutSql(sql,fin) != sql.Length) throw new ArgumentException("Une seule instruction CREATE VIEW est attendue.");
+        sql = sql.Substring(0,fin);
+        var mots = MotsVue(sql).ToList();
+        if (mots.Count < 5 || !mots[0].Est("CREATE") || !mots[1].Est("VIEW"))
+            throw new ArgumentException("Une seule instruction CREATE VIEW est attendue.");
+        int i = 2;
+        if (MemeNom(mots[i].Valeur,"main") && mots[i+1].Est(".")) i += 2;
+        if (!MemeNom(mots[i].Valeur,nom))
+            throw new ArgumentException("Conservez le nom de la vue ou utilisez la commande Renommer…");
+        int suite = mots[i++].Fin;
+        if (i < mots.Count && mots[i].Est("(")) {
+            while (i < mots.Count && !mots[i].Est(")")) i++;
+            i++;
+        }
+        if (i >= mots.Count || !mots[i].Est("AS") || i+1 >= mots.Count)
+            throw new ArgumentException("AS suivi d’une sélection est attendu.");
+        debut = mots[i+1].Debut;
+        selection = sql.Substring(debut);
+        return "CREATE VIEW main."+Identifiant(nom)+sql.Substring(suite);
+    }
+
+    internal string ModifierVue(string nom,string ancien,string sql,long? confirmation,
+                                string operation = null,string accord = null) {
         if (LectureSeule) throw new InvalidOperationException("Base en lecture seule.");
         if (TransactionOuverte) throw new InvalidOperationException("Terminez la transaction avant de modifier une vue.");
         if (String.IsNullOrWhiteSpace(nom) || nom.Contains("\0")) throw new ArgumentException("Nom de vue invalide.");
-        bool renommer = ancien != null;
+        bool renommer = ancien != null && operation != "modifier";
         string cible = ancien ?? nom;
         Lire("BEGIN IMMEDIATE");
         try {
             long version = (long)Lire("PRAGMA main.schema_version")[0][0];
             string definition = null;
-            var objets = Lire("SELECT type,name,tbl_name,sql FROM main.sqlite_schema WHERE type IN ('view','trigger','table')");
+            var objets = ObjetsRequete();
             foreach (var r in objets) {
                 if ((string)r[0] == "trigger") continue;
                 if (MemeNom((string)r[1],cible) && (string)r[0] == "view") definition = (string)r[3];
                 else if (MemeNom((string)r[1],nom)) throw new ArgumentException("Ce nom est déjà utilisé.");
             }
-            if (renommer && definition == null) throw new ArgumentException("Vue introuvable.");
-            string creation = renommer ? RenommerDeclaration(definition,nom,false)
+            if (ancien != null && definition == null) throw new ArgumentException("Vue introuvable.");
+            string creation, selection;
+            int debut;
+            if (operation == "modifier") creation = AnalyserVue(sql,nom,out selection,out debut);
+            else creation = renommer ? RenommerDeclaration(definition,nom,false)
                 : "CREATE VIEW main." + Identifiant(nom) + " AS " + SelectionVue(sql);
-            var dependances = new List<string>();
             var declencheurs = new List<string>();
             if (definition != null) {
-                foreach (var r in objets) {
-                    bool trigger = (string)r[0] == "trigger";
-                    if (!trigger && ((string)r[0] != "view" || MemeNom((string)r[1],cible))) continue;
-                    bool attache = trigger && MemeNom((string)r[2],cible);
-                    if (attache) declencheurs.Add((string)r[3]);
-                    foreach (var mot in MotsVue((string)r[3])) {
-                        if (attache || MemeNom(mot.Valeur,cible)) {
-                            dependances.Add((trigger ? "Déclencheur " : "Vue ") + r[1]);
-                            break;
-                        }
-                    }
-                }
-                if ((!renommer || dependances.Count > 0) && confirmation != version) {
+                var dependances = DependancesObjet(objets,cible,false);
+                foreach (var r in objets)
+                    if ((string)r[0] == "trigger" && MemeNom((string)r[2],cible)) declencheurs.Add((string)r[3]);
+                string question = null;
+                if (operation != null)
+                    question = ConfirmerObjet(accord,operation,"view",cible,creation,version,null,dependances);
+                else if (confirmation != version)
+                    question = Json.Texte(new Hashtable {{"confirmer",true},{"version",version},{"dependances",dependances}});
+                if (question != null) {
                     AnnulerTransaction();
-                    return Json.Texte(new Hashtable {{"confirmer",true},{"version",version},{"dependances",dependances}});
+                    return question;
                 }
                 ExecuterDefinition("DROP VIEW main." + Identifiant(cible));
             }

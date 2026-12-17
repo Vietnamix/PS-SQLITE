@@ -256,13 +256,18 @@
   }
 
   PSModules.enregistrer(id,{
-    menuContextuel:[{
+    menuContextuel:[{groupe:20,ordre:10,
       libelle:t.ouvrir,icone:"grille",
       visible:({session,objet,colonne,capacites}) => !!session && !session.lectureSeule &&
         !capacites?.lectureSeule && objet?.type==="table" && !colonne,
       executer:({objet,ouvrirDocument}) => ouvrirDocument("table",{
         id:objet.nom,titre:t.titre+" · "+objet.nom,donnees:{table:objet.nom}
       })
+    },{
+      groupe:20,ordre:10,libelle:t.ouvrir,icone:"grille",
+      visible:({session,objet,colonne,capacites}) => !!session && !!(session.lectureSeule || capacites?.lectureSeule) &&
+        objet?.type==="table" && !colonne,
+      desactive:()=>true
     }],
     onglets:{table:{titre:t.titre,icone:"grille",
       etat:donnees => {

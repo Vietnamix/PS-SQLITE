@@ -161,6 +161,7 @@ Les routes du module `requete` reçoivent des POST JSON authentifiés. Le champ 
 | `executer` | `{id, onglet, sql}` et éventuellement `debut`, `fin`, `courante`, `plafond`, `flux` | `{jeux, messages, transaction, acces, dureeMs}` ou flux NDJSON |
 | `lire-fichier` | `{id, onglet, chemin}` | `{chemin, nom, texte, encodage}` |
 | `enregistrer` | `{id, onglet, chemin, texte}`, éventuellement `remplacer:true` | `{chemin, nom}` avec `confirmer:true` si la destination existe et reste à confirmer |
+| `objet` | `{id, type, nom, action, argument?, accord?}` | Script, définition, sélection ou confirmation selon [l’action](#actions-sur-les-objets) |
 | `vue` | `{id, nom, sql}` ou `{id, nom, ancien}`, éventuellement `version` | `{confirmer:false}` en cas de succès ou `{confirmer:true, version, dependances}` |
 | `etat` | `{id, onglet}` | `{transaction, acces}` sur le thread propriétaire |
 | `interrompre` | `{id, onglet}` | `{interrompu}` pour le travail en cours |
@@ -191,4 +192,23 @@ La réponse HTTP segmentée de type `application/x-ndjson` contient un objet JSO
 
 Les chemins des fichiers de requête suivent les règles locales du socle. Seuls `.sql` et `.txt` sont acceptés. La lecture détecte UTF-8, UTF-16 ou Windows-1252 selon les règles du [guide](REQUETE.md#éditeur-et-fichiers). L’écriture prépare un fichier temporaire dans le même dossier puis le déplace ou remplace la destination. Si `confirmer` vaut vrai, recueillez l’accord explicite de l’utilisateur avant de renvoyer le même contenu avec le booléen `remplacer:true`. La lecture seule de SQLite ne s’étend pas aux fichiers de texte. La limite commune de 1 Mio par POST JSON s’applique.
 
-La route `vue` utilise la connexion de base, en écriture et hors transaction. Fournissez le SELECT complet pour créer ou remplacer une vue de `main`. Pour renommer une vue, fournissez `ancien` et le nouveau `nom`. Si le serveur réclame une confirmation, affichez `dependances` puis, après accord, répétez la demande avec la `version` reçue. Le serveur compare cette valeur à `main.schema_version` dans une transaction immédiate. Une modification du schéma peut nécessiter un nouvel accord. Aucun verrou n’est conservé pendant la décision. Les citations sont recherchées dans les vues et déclencheurs persistants de `main`. Les déclencheurs attachés sont recréés. Les autres citations, y compris dans le corps des déclencheurs, doivent être vérifiées manuellement. Après réussite, relisez `/api/schema`.
+La route `vue` utilise la connexion de base, en écriture et hors transaction. Fournissez le SELECT complet pour créer ou remplacer une vue de `main`. Pour renommer une vue, fournissez `ancien` et le nouveau `nom`. Tout remplacement ou renommage exige une confirmation. Affichez `dependances` puis, après accord, répétez la demande avec la `version` reçue. Le serveur compare cette valeur à `main.schema_version` dans une transaction immédiate. Une modification du schéma peut nécessiter un nouvel accord. Aucun verrou n’est conservé pendant la décision. Les citations sont recherchées dans les vues et déclencheurs persistants de `main`. Les déclencheurs attachés sont recréés. Les autres citations, y compris dans le corps des déclencheurs, doivent être vérifiées manuellement. Après réussite, relisez `/api/schema`.
+
+### Actions sur les objets
+
+`POST /api/modules/requete/objet` cible le schéma `main`. Fournissez `id` pour la session, `type` égal à `table` ou `view`, le `nom` de l’objet et une `action`. Les champs facultatifs `argument` et `accord` sont des chaînes.
+
+| Action | Argument | Résultat |
+| --- | --- | --- |
+| `script` | CREATE, SELECT, DROP ou, pour une table, INSERT, UPDATE, DELETE | `sql` généré sans exécution |
+| `definition` | Aucun | `sql` de la vue avec son nom cité |
+| `tester` | Texte CREATE VIEW de l’onglet | `sql` de la sélection seule et position `debut` en unités UTF-16 dans le texte envoyé |
+| `modifier` | Une instruction CREATE VIEW sur la vue désignée | Confirmation puis remplacement transactionnel |
+| `renommer` | Nouveau nom | Confirmation puis renommage |
+| `supprimer` | Aucun | Confirmation puis suppression |
+
+Les trois premières actions sont accessibles en lecture seule. Pour tester une vue, transmettez le fragment renvoyé par `tester` à `executer` en mode flux sur la connexion enfant. Les trois autres actions refusent la lecture seule (HTTP 403) et les transactions déjà ouvertes sur la connexion de base.
+
+Un premier appel d’écriture retourne `{confirmer:true, accord, dependances, lignes}`. Le nombre `lignes` est renseigné pour la suppression d’une table et vaut `null` autrement. Affichez la cible, le nouveau nom éventuel, les dépendances et le nombre de lignes avant de demander l’accord explicite de l’utilisateur. En cas de refus, arrêtez-vous. Après accord, répétez la demande avec le jeton `accord`. Seule la dernière proposition de cette connexion est en attente. Le serveur compare la demande, la version du schéma, les dépendances et le comptage sous `BEGIN IMMEDIATE`. Un écart donne une nouvelle proposition à confirmer. Aucun verrou n’est conservé pendant la décision. Une réussite renvoie `{confirmer:false}` après COMMIT. Une erreur entraîne un retour arrière. Relisez le schéma après réussite.
+
+Le remplacement d’une vue conserve ses déclencheurs attachés. Le renommage d’une table s’appuie sur ALTER TABLE. Pour une table, la liste des dépendances inclut les clés étrangères entrantes de `main` et leur action ON DELETE. Le repérage des citations dans les vues et déclencheurs est lexical et direct.

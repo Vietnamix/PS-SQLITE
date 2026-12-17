@@ -1,4 +1,4 @@
-﻿foreach ($operation in 'ouvrir','executer','etat','interrompre','fermer','lire-fichier','enregistrer','vue') {
+﻿foreach ($operation in 'ouvrir','executer','etat','interrompre','fermer','lire-fichier','enregistrer','vue','objet') {
     Register-PsSqliteRoute POST "/api/modules/requete/$operation" {
         $baseRequete = $null
         if (!$Etat.Sessions.TryGetValue([string]$corps.id,[ref]$baseRequete)) {
@@ -9,6 +9,20 @@
         if ($actionRequete -eq 'ouvrir') {
             $onglet = $baseRequete.OuvrirRequete()
             Send-PsSqlite 200 ([PsSqlite.Json]::Texte($onglet.Info()))
+            return
+        }
+        if ($actionRequete -eq 'objet') {
+            foreach ($champ in 'type','nom','action') {
+                if ($corps.$champ -isnot [string]) { throw "Chaîne attendue pour $champ." }
+            }
+            foreach ($champ in 'argument','accord') {
+                if ($null -ne $corps.$champ -and $corps.$champ -isnot [string]) { throw "Chaîne attendue pour $champ." }
+            }
+            if ($baseRequete.LectureSeule -and $corps.action -cnotin 'script','definition','tester') {
+                Write-PsSqliteErreur 403 'Base en lecture seule.'
+                return
+            }
+            Send-PsSqlite 200 $baseRequete.ObjetRequete($corps.action,$corps.type,$corps.nom,$corps.argument,$corps.accord)
             return
         }
         if ($actionRequete -eq 'vue') {

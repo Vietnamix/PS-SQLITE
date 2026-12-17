@@ -72,15 +72,26 @@ const LectureSQL={
   async function executer(d,courante=false,commande="") {
     if (d.occupe && !commande && !d.commande && !d.arret) await arreter(d);
     if (d.occupe || d.operation || (!commande && (!d.contexte.disponible() || d.incertain))) return false;
-    const position=commande ? {} : courante ? {debut:d.editeur.position(),courante} : d.editeur.selection();
+    let essai;
+    if (d.vue && !commande) {
+      d.operation=true;
+      d.actualiser();
+      try { essai=await objetApi(d.contexte,d.vue,"tester",d.editeur.texte()); }
+      catch (e) { d.erreur=e.message; return false; }
+      finally { d.operation=false; d.actualiser(); }
+      courante=false;
+    }
+    const position=essai ? {debut:essai.debut,fin:essai.debut+essai.sql.length} :
+      commande ? {} : courante ? {debut:d.editeur.position(),courante} : d.editeur.selection();
     const selection=!courante && !commande && position.fin>position.debut;
-    const sql=commande || (selection ? d.editeur.texte().slice(position.debut,position.fin) : d.editeur.texte());
+    const sql=commande || essai?.sql || (selection ? d.editeur.texte().slice(position.debut,position.fin) : d.editeur.texte());
     const plafond=commande ? 1 : d.plafond==="" ? undefined : Number(d.plafond);
     if ((plafond!==undefined && (!Number.isInteger(plafond) || plafond<1 || plafond>100000)) || !sql.trim()) {
       d.erreur=sql.trim()?t.horsLimites:t.vide;
       d.actualiser();
       return false;
     }
+    if (d.drop && !commande && !window.confirm(t.executerDrop+" « "+d.drop.nom+" » ?")) return false;
     let terminer;
     d.fin=new Promise(ok=>terminer=ok);
     d.arret=null;
@@ -114,6 +125,11 @@ const LectureSQL={
       d.bilan=LectureSQL.terminer(d.bilan.jeux,r);
       const echec=r.messages.some(m=>m.erreur);
       d.messages=echec || !d.bilan.jeux.length;
+      if (!echec && d.drop && !commande && sql===d.drop.sql && !r.transaction) {
+        d.contexte.signalerObjet(d.drop);
+        try { await d.contexte.actualiserSchema(); }
+        catch (e) { d.erreur=e.message; }
+      }
       return !echec;
     } catch (e) {
       d.erreur=e.message;
@@ -133,7 +149,7 @@ const LectureSQL={
   const duree=d=>(d.ecoule/1000).toFixed(1).replace(".",",")+" "+t.seconde;
   function clavier(e,d) {
     if (e.ctrlKey && !e.altKey && e.key.toLowerCase()==="s") {
-      if (!e.repeat) fichier(d,e.shiftKey?"sous":"enregistrer");
+      if (!e.repeat) fichier(d,d.vue?"modifier":e.shiftKey?"sous":"enregistrer");
       return true;
     }
     const courante=e.ctrlKey && e.key==="Enter";
@@ -228,18 +244,46 @@ const LectureSQL={
     d.initial=d.initial.replace(/LIMIT \d+;$/,"LIMIT "+n+";");
     d.editeur.definir(d.initial);
   }
-  async function modifierVue(c,ancien,sql) {
-    const nom=window.prompt(ancien?t.nouveauNom:t.nomVue,ancien||"")?.trim();
-    if (!nom || nom===ancien) return;
+  function objetApi(c,objet,action,argument,accord) {
+    return c.api(route+"objet",{id:c.session.id,type:objet.type,nom:objet.nom,action,argument,accord});
+  }
+  function dependances(r) {
+    return r.dependances.length ? "\n\n"+t.dependances+"\n"+r.dependances.join("\n") : "";
+  }
+  async function creerVue(c,sql) {
+    const nom=window.prompt(t.nomVue,"")?.trim();
+    if (!nom) return;
     let version;
     while (true) {
-      const r=await c.api(route+"vue",{id:c.session.id,ancien,nom,sql,version});
+      const r=await c.api(route+"vue",{id:c.session.id,nom,sql,version});
       if (!r.confirmer) break;
-      const alerte=r.dependances.length ? "\n\n"+t.dependances+"\n"+r.dependances.join("\n")+"\n\n"+t.references : "";
-      if (!window.confirm((ancien?t.confirmerNom:t.remplacerVue)+" « "+(ancien||nom)+" » ?"+alerte)) return;
+      if (!window.confirm(t.remplacerVue+" « "+nom+" » ?"+dependances(r)+"\n\n"+t.references)) return;
       version=r.version;
     }
     await c.actualiserSchema();
+  }
+  async function modifierObjet(c,objet,action,argument) {
+    if (c.session.lectureSeule || !c.disponible()) return false;
+    const {nom,type}=objet;
+    const renommer=action==="renommer", supprimer=action==="supprimer";
+    if (renommer) {
+      argument=window.prompt(t.nomObjet,nom)?.trim();
+      if (!argument || argument===nom) return false;
+    }
+    let accord;
+    while (true) {
+      const r=await objetApi(c,objet,action,argument,accord);
+      if (!r.confirmer) break;
+      const libelle=renommer?t.renommerObjet:supprimer?t.supprimerObjet:t.remplacerVue;
+      const cible="« "+nom+" »"+(renommer?" "+t.en+" « "+argument+" »":"");
+      const lignes=r.lignes==null?"":"\n"+nombre(r.lignes)+" "+(r.lignes===1?T.ligne:T.lignes);
+      const suite=supprimer?(type==="table"?t.perte:t.perteVue):type==="view"?t.references:"";
+      if (!window.confirm((renommer||supprimer?libelle+" ("+T[type]+")":libelle)+" "+cible+" ?"+lignes+dependances(r)+(suite?"\n\n"+suite:""))) return false;
+      accord=r.accord;
+    }
+    if (renommer || supprimer) c.signalerObjet(objet,renommer?argument:null);
+    await c.actualiserSchema();
+    return true;
   }
   async function fichier(d,mode) {
     if (d.operation || d.occupe || !d.contexte.disponible()) return;
@@ -247,7 +291,15 @@ const LectureSQL={
     d.erreur="";
     d.actualiser();
     try {
-      if (mode==="vue") return await modifierVue(d.contexte,undefined,d.editeur.texte());
+      if (d.vue) {
+        const sql=d.editeur.texte();
+        if (await modifierObjet(d.contexte,d.vue,"modifier",sql)) {
+          d.initial=sql;
+          d.precedent=false;
+        }
+        return;
+      }
+      if (mode==="vue") return await creerVue(d.contexte,d.editeur.texte());
       const ouvrir=mode==="ouvrir";
       const chemin=mode==="enregistrer" && d.chemin || await d.contexte.choisirFichier({
         type:"sql",mode:ouvrir?"ouvrir":"enregistrer",titre:ouvrir?t.ouvrirSql:t.sous,
@@ -260,6 +312,7 @@ const LectureSQL={
         r=await appel(d,"lire-fichier",{chemin});
         d.editeur.definir(r.texte);
         d.editeur.aller(0);
+        d.drop=null;
         d.bilan=null;
         d.plafond="";
       } else {
@@ -303,35 +356,46 @@ const LectureSQL={
     const lecture=d.contexte.session.lectureSeule;
     return h("section",{class:"req-fenetre"},
       h("div",{class:"req-outils req-fichiers"},
+        d.vue ? bouton(t.enregistrerVue,()=>fichier(d,"modifier"),"",lecture?t.lectureSeule:t.aideVue,bloque||lecture) : [
         bouton(T.ouvrirAction,()=>fichier(d,"ouvrir"),"",t.ouvrirSql),
         bouton(T.enregistrer,()=>fichier(d,"enregistrer"),"",t.sauver),
         bouton(t.sous,()=>fichier(d,"sous")),
-        bouton(t.vue,()=>fichier(d,"vue"),"",lecture?t.lectureSeule:t.vue,bloque||lecture),
+        bouton(t.vue,()=>fichier(d,"vue"),"",lecture?t.lectureSeule:t.vue,bloque||lecture)],
         lecture && h("span",{class:"texte-2"},t.lectureSeule),
         d.chemin && h("span",{class:"tronque",title:d.chemin},d.chemin)),
       h("div",{class:"req-outils"},
+        d.vue ? bouton(t.tester,()=>executer(d),"btn-principal",t.aideVue,bloque||d.incertain) : [
         bouton(t.executer,()=>executer(d),"btn-principal",t.selection,bloque||d.incertain),
         bouton(t.executerSelection,()=>{ const {debut,fin}=d.editeur.selection(); if (fin>debut) executer(d); },"",t.selection,bloque||d.incertain||!d.selection),
-        bouton(t.courante,()=>executer(d,true),"",t.sousCurseur,bloque||d.incertain),
+        bouton(t.courante,()=>executer(d,true),"",t.sousCurseur,bloque||d.incertain)],
         d.occupe && bouton(t.arreter,()=>arreter(d),"btn-arreter",t.arreter,false),
         d.transaction && !d.incertain && [
           bouton(t.valider,()=>executer(d,false,"COMMIT")),
           bouton(t.annuler,()=>executer(d,false,"ROLLBACK"),"btn-danger")],
         d.incertain && bouton(t.verifier,()=>verifier(d)),
-        h("span",{class:"req-portee"},"F5 · "+(d.selection?t.fragment:t.entier)),
+        h("span",{class:"req-portee"},"F5 · "+(d.vue?t.tester:d.selection?t.fragment:t.entier)),
         h("label",null,t.plafond,h("input",{class:"saisie",type:"number",min:1,max:100000,value:d.plafond,
           placeholder:t.illimite,disabled:!!bloque,onInput:e=>reglerPlafond(d,e.currentTarget.value)}))),
       d.erreur && h("div",{role:"alert",class:"req-echec"},d.erreur),
       h("div",{class:"req-zones",style:{"--hauteur-sql":d.hauteur+"%"}},
         d.editeur.rendre(bloque),separateur(d),
-        h("div",{class:"req-sortie"},d.bilan ? resultats(d) : h("div",{class:"req-aide"},t.disposition))));
+        h("div",{class:"req-sortie"},d.bilan ? resultats(d) : h("div",{class:"req-aide"},d.vue?t.aideVue:t.disposition))));
   }
 
-  async function ouvrir(contexte,objet) {
+  async function ouvrir(contexte,objet,{limite=1000,compter=false,script,vue=false}={}) {
     if (!contexte.disponible()) return;
-    if (objet && !objet.colonnes.length) throw Error(objet.erreur||t.colonnes);
+    const lecture=objet && !script && !vue;
+    if (lecture && !compter && !objet.colonnes.length) throw Error(objet.erreur||t.colonnes);
     await contexte.activerSession();
     if (!contexte.disponible()) return;
+    let initial="";
+    if (lecture) {
+      const projection=compter?"count(*)":objet.colonnes.map(c=>citer(c.nom)).join(", ");
+      initial="SELECT "+projection+'\nFROM "main".'+citer(objet.nom)+(limite && !compter?"\nLIMIT "+limite:"")+";";
+    } else if (script || vue) {
+      const r=await objetApi(contexte,objet,vue?"definition":"script",script);
+      initial=r.sql.replace(/\r\n?/g,"\n");
+    }
     const id=contexte.session.id;
     const onglet=await contexte.api(route+"ouvrir",{id});
     const identifiants={id,onglet:onglet.id};
@@ -339,9 +403,10 @@ const LectureSQL={
       await contexte.api(route+"fermer",identifiants);
       return;
     }
-    const titre=t.titre+" "+(++numero)+" · "+onglet.nom;
-    const initial=objet ? "SELECT "+objet.colonnes.map(c=>citer(c.nom)).join(", ")+'\nFROM "main".'+citer(objet.nom)+"\nLIMIT 1000;" : "";
-    const d={contexte,actualiser:contexte.actualiserDocument,identifiants,titre,initial,plafond:"",genere:!!objet,hauteur:40};
+    const titre=vue?T.view+" · "+objet.nom:t.titre+" "+(++numero)+" · "+onglet.nom;
+    const d={contexte,actualiser:contexte.actualiserDocument,identifiants,titre,initial,plafond:"",
+      drop:script==="DROP"?{nom:objet.nom,type:objet.type,sql:initial}:null,
+      vue:vue?objet:null,genere:!!(lecture && limite && !compter),hauteur:40};
     d.editeur=creerEditeur(initial,()=>{
       // Ne pas reconstruire l’explorateur et les grilles à chaque frappe.
       const changement=modifie(d);
@@ -354,20 +419,34 @@ const LectureSQL={
       const active=fin>debut;
       if (active!==d.selection) { d.selection=active; d.actualiser(); }
     }});
-    d.doc=contexte.ouvrirDocument("sql",{id:onglet.id,titre,donnees:d});
+    d.doc=contexte.ouvrirDocument("sql",{id:onglet.id,titre,donnees:d,objet:objet??null});
     d.editeur.aller(0);
-    if (objet) await executer(d);
+    if (lecture) await executer(d);
   }
   const nouvelle={libelle:t.nouvelle,icone:"requete",desactive:c=>!c.disponible(),
     raccourci:e=>e.ctrlKey && !e.repeat && !e.shiftKey && (e.key.toLowerCase()==="n" || e.code==="KeyN"),executer:c=>ouvrir(c)};
   const premieres={libelle:T.premier,icone:"executer",premieresLignes:true,
     desactive:c=>!c.disponible() || !(c.objet||c.schema.length),executer:c=>ouvrir(c,c.objet||c.schema[0])};
+  const cible=c=>!c.colonne && ["table","view"].includes(c.objet?.type);
+  const ecriture=c=>c.session.lectureSeule || !c.disponible();
+  const scripts=["CREATE","SELECT","INSERT","UPDATE","DELETE","DROP"].map((script,ordre)=>({
+    libelle:script,icone:"script",ordre,visible:c=>c.objet.type==="table" || ["CREATE","SELECT","DROP"].includes(script),
+    executer:c=>ouvrir(c,c.objet,{script})
+  }));
   PSModules.enregistrer("requete",{
     barreOutils:[nouvelle,{...premieres,visible:c=>!!c.session}],
-    menuContextuel:[{...nouvelle,visible:c=>!!c.session && !c.objet},
-      {libelle:T.renommer,visible:c=>!c.colonne && c.objet?.type==="view",
-        desactive:c=>c.session.lectureSeule||!c.disponible(),executer:c=>modifierVue(c,c.objet.nom)},
-      {...premieres,visible:c=>!c.colonne && ["table","view"].includes(c.objet?.type)}],
+    menuContextuel:[
+      {...nouvelle,groupe:10,ordre:10,visible:c=>!!c.session && !c.objet},
+      {...premieres,premieresLignes:false,groupe:10,ordre:10,visible:cible,libelle:t.deuxCents,executer:c=>ouvrir(c,c.objet,{limite:200})},
+      {...premieres,groupe:10,ordre:20,visible:cible},
+      {...premieres,premieresLignes:false,groupe:10,ordre:30,visible:cible,libelle:t.toutes,executer:c=>ouvrir(c,c.objet,{limite:null})},
+      {groupe:10,ordre:40,visible:cible,libelle:t.compter,icone:"grille",executer:c=>ouvrir(c,c.objet,{compter:true})},
+      {groupe:20,ordre:10,libelle:t.modifierVue,icone:"vue",visible:c=>cible(c) && c.objet.type==="view",
+        executer:c=>ouvrir(c,c.objet,{vue:true})},
+      {groupe:30,ordre:10,visible:cible,libelle:t.scripts,icone:"script",sousMenu:scripts},
+      {groupe:50,ordre:10,visible:cible,libelle:T.renommer,icone:"modifier",desactive:ecriture,executer:c=>modifierObjet(c,c.objet,"renommer")},
+      {groupe:50,ordre:20,visible:cible,libelle:t.supprimer,icone:"supprimer",desactive:ecriture,executer:c=>modifierObjet(c,c.objet,"supprimer")},
+      {groupe:60,ordre:10,visible:cible,libelle:T.actualiser,icone:"actualiser",executer:c=>c.actualiserSchema()}],
     onglets:{sql:{titre:t.titre,icone:"requete",rendre,etat,clavier,avantFermeture,
       renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },liberer:d=>appel(d,"fermer"),depart}}
   });

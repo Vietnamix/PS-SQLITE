@@ -1163,7 +1163,7 @@
     PSModules.enregistrer("jointures",{
       barreOutils:[{icone:"requete",libelle:t.titre,desactive:c => !c.session,
         executer:c => ouvrir({...c,objet:null})}],
-      menuContextuel:[{icone:"requete",libelle:t.contexte,
+      menuContextuel:[{groupe:40,ordre:20,icone:"requete",libelle:t.contexte,
         visible:c => !!c.session && !c.colonne && ["table","view"].includes(c.objet?.type),executer:ouvrir}],
       onglets:{concepteur:{titre:t.titre,icone:"requete",
         avantFermeture:async d => { await d.concepteur?.arreter(); return true; },

@@ -27,13 +27,39 @@ L’indication près de F5 annonce la portée de l’exécution. Pendant le trai
 
 **Résultats** reçoit les lignes par lots et indique le total à la fin de chaque jeu. Laissez **Plafond par jeu** vide pour tout lire, ou indiquez une limite de 1 à 100 000 lignes. La grille ne dessine que les lignes visibles mais conserve les données reçues en mémoire. Utilisez une limite pour les volumes importants. **Arrêter** conserve les lots déjà affichés avec la mention « Lecture incomplète ». F5 pendant la lecture demande son arrêt avant de relancer. SQLite finalise chaque instruction même si vous laissez l’onglet ouvert. Une transaction explicite peut conserver des verrous jusqu’à sa validation ou son annulation. Le signal de plafond apparaît aussi lorsque le nombre de lignes est exactement égal à la limite. **Messages** donne un extrait numéroté de chaque instruction, les lignes affectées directement, la durée côté moteur et l’heure de fin. Un clic sur une erreur ramène au caractère signalé par SQLite ou au début de l’instruction si la position est inconnue. Les positions correspondent au texte exécuté.
 
-Dans le menu d’une table ou d’une vue, **Sélectionner les 1 000 premières lignes** ouvre et exécute un SELECT modifiable qui énumère les colonnes. Le clic sur l’objet et la barre d’outils utilisent la même commande. Sans sélection, la barre cible le premier objet. Tant que le texte généré reste intact, changer le plafond ajuste aussi son LIMIT. Après modification manuelle, le LIMIT écrit et le plafond du lecteur sont indépendants. Relancez pour appliquer la nouvelle limite. Utilisez **Actualiser** après un changement du schéma validé.
+## Menu des tables et des vues
+
+Faites un clic droit sur l’objet ou placez-y le focus et appuyez sur Maj+F10. Les flèches Haut et Bas déplacent le focus. Ouvrez **Générer un script** avec Droite ou Entrée. Gauche revient au menu principal. Entrée active la commande et Échap ferme un niveau.
+
+| Commande | Effet dans un nouvel onglet |
+| --- | --- |
+| **Sélectionner les 200 premières lignes** | Exécute la projection des colonnes visibles avec `LIMIT 200`. |
+| **Sélectionner les 1 000 premières lignes** | Exécute la même projection avec `LIMIT 1000`. |
+| **Sélectionner toutes les lignes** | Exécute cette projection sans LIMIT ni plafond de lecture. Les lots restent en mémoire. |
+| **Compter les lignes** | Exécute `SELECT count(*) FROM "main"."clients";` pour la table clients. |
+| **Générer un script** | Prépare le texte sans l’exécuter. Vérifiez-le avant de le lancer. |
+
+Le clic simple et la barre d’outils gardent la sélection de 1 000 lignes. Sans sélection, la barre cible le premier objet. Dans une sélection limitée encore intacte, saisir un plafond numérique ajuste aussi le LIMIT. Après modification manuelle, le LIMIT et le plafond du lecteur sont indépendants. Relancez pour appliquer la nouvelle limite. Sans ORDER BY, SQLite choisit l’ordre de lecture.
+
+Pour une table, **CREATE** reprend les définitions de `main.sqlite_schema` dans l’ordre table, index explicites, déclencheurs. SQLite reconstruit les index implicites des contraintes. **SELECT** énumère les colonnes visibles. **INSERT** et **UPDATE** omettent les colonnes générées. Remplacez les paramètres `@p1`, `@p2` et suivants par les valeurs voulues. **UPDATE** et **DELETE** ciblent la clé primaire dans son ordre déclaré, avec `@cle1`, `@cle2` et suivants. Sans clé primaire, le modèle utilise le premier nom disponible parmi `rowid`, `_rowid_` et `oid`. Si tous sont masqués, aucun modèle de modification ou de suppression de ligne n’est produit. **DROP** prépare la suppression de l’objet et l’onglet demande confirmation avant exécution. Une vue propose CREATE, SELECT et DROP.
+
+Les tables disposent aussi de [l’édition des 200 premières lignes](EDITION.md) et de l’import CSV. Les deux menus donnent accès au concepteur de requête et à **Actualiser**. Cette dernière commande recharge le catalogue en gardant les documents ouverts.
+
+### Renommer ou supprimer
+
+**Renommer…** demande le nouveau nom, puis une confirmation explicite. Pour une table, SQLite applique `ALTER TABLE … RENAME TO`. **Supprimer…** nomme la cible et, pour une table, affiche le nombre de lignes et les clés étrangères entrantes avec leur action ON DELETE. Une cascade peut supprimer des lignes dans d’autres tables. Les déclencheurs attachés disparaissent avec l’objet. Les vues et déclencheurs qui citent son nom sont signalés avant la décision. Les citations sont recherchées directement dans le SQL. Un homonyme peut apparaître et les dépendances indirectes ne sont pas calculées.
+
+Le serveur reprend ses vérifications dans une transaction après confirmation et redemande l’accord si les informations ont changé. Une erreur, y compris à la validation, annule l’opération. Après succès, l’explorateur est actualisé. Un point d’exclamation et un message préviennent les onglets ouverts depuis l’objet renommé ou supprimé. Vérifiez leur SQL avant de le réutiliser.
+
+En lecture seule, les actions de renommage, de suppression, d’import, d’édition des lignes et d’enregistrement de vue sont grisées. Survolez-les pour lire la raison.
 
 ## Vues
 
-**Enregistrer comme vue…** utilise le texte entier et demande le nom de la vue. Une seule instruction SELECT ou WITH … SELECT est acceptée. Une base en lecture seule désactive cette action. Le menu contextuel d’une vue de l’explorateur propose **Renommer…**. Ces opérations utilisent la connexion de la base. Validez d’abord les changements de schéma effectués dans la requête.
+Choisissez **Modifier la vue…** pour ouvrir **Vue · nom** avec la définition conservée par SQLite. Le nom est entouré de guillemets doubles et la liste éventuelle des colonnes est conservée. L’astérisque indique une modification. **Tester le SELECT**, F5 ou Ctrl+E lance uniquement la sélection de la définition, même en lecture seule. La commande fonctionne aussi avec une sélection commençant par WITH.
 
-Le remplacement exige une confirmation. Avant un renommage qui affecte des objets, la liste des vues et déclencheurs citant le nom est aussi présentée. Le repérage des citations directes est prudent et peut signaler une colonne ou un littéral homonyme. Les déclencheurs attachés à la vue sont recréés. Vérifiez le corps des déclencheurs et les définitions qui utilisent l’ancien nom ou les anciennes colonnes, car ils peuvent devenir invalides. Ces références restent à corriger manuellement. Le serveur recrée et vérifie la vue dans une transaction. En cas d’échec, il rétablit l’état précédent. L’explorateur se recharge après réussite.
+**Enregistrer la vue** ou Ctrl+S accepte une seule instruction CREATE VIEW sur le même nom. Utilisez **Renommer…** pour changer ce nom. Après affichage des dépendances et confirmation, le serveur supprime la vue, la recrée, vérifie ses colonnes et rétablit ses déclencheurs dans la même transaction. En cas d’erreur, l’ancienne vue et ses déclencheurs restent en place et le brouillon reste ouvert.
+
+Dans un onglet SQL ordinaire, **Enregistrer comme vue…** utilise le texte entier et demande le nom de la vue. Une seule instruction SELECT ou WITH … SELECT est acceptée. Validez d’abord les changements de schéma effectués dans la requête. Toute substitution d’une vue existante nécessite confirmation. Les opérations sur les vues utilisent la connexion de la base. Vérifiez les références à l’ancien nom ou aux anciennes colonnes, notamment dans les autres vues et dans le corps des déclencheurs. Elles restent à corriger manuellement.
 
 ## Transactions et fermeture
 

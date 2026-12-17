@@ -5,6 +5,8 @@ const T = {
   pkCourt:"PK", fkCourt:"FK", blob:"BLOB", inaccessible:"Le serveur ne répond pas. Vérifiez la console PowerShell.",
   nomRequis:"Indiquez le nom de la base à créer.", cheminRequis:"Indiquez le chemin de la base à ouvrir.",
   accueil: "Accueil", espace: "Espace de travail", titre: "Ouvrir ou créer une base SQLite",
+  baseLecture:"Base ouverte en lecture seule",objetRenomme:"Objet renommé",
+  objetSupprime:"Objet supprimé", verifierObjet:"Vérifiez les références avant de continuer.",
   renommer:"Renommer…", fermerTab:"Fermer", autres:"Fermer les autres", droite:"Fermer à droite",
   titreOnglet:"Titre de l’onglet", reglagesOnglets:"Réglages des onglets", tailleOnglets:"Taille",
   normale:"Normale", compacte:"Compacte", largeur:"Largeur maximale (px)", croix:"Bouton de fermeture",

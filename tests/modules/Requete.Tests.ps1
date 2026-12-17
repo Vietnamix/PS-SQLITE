@@ -1,5 +1,10 @@
 ﻿BeforeAll {
     . "$PSScriptRoot\..\Contexte.ps1"
+    function Invoke-ObjetTest($Action,$Type,$Nom,$Argument='',$Accord='') {
+        Invoke-PsSqliteJson $etat /api/modules/requete/objet @{
+            id=$base.id;type=$Type;nom=$Nom;action=$Action;argument=$Argument;accord=$Accord
+        }
+    }
     function Ouvrir-Onglet {
         Invoke-PsSqliteJson $etat /api/modules/requete/ouvrir @{id=$base.id;lectureSeule=$false}
     }
@@ -20,6 +25,120 @@ Describe 'Fenêtres SQL du script assemblé' {
     AfterEach {
         foreach ($session in $etat.Sessions.Values) { $session.Dispose() }
         $etat.Arret.Dispose()
+    }
+
+
+    It 'reproduit les définitions et prépare les modèles sur une clé composite WITHOUT ROWID' {
+        $null=Executer-Onglet @'
+CREATE TABLE "t""é"(a TEXT,b INTEGER,"n""om" TEXT, g AS (b+1), PRIMARY KEY(b,a)) WITHOUT ROWID;
+CREATE INDEX ix ON "t""é"("n""om");
+CREATE TRIGGER tr AFTER INSERT ON "t""é" BEGIN INSERT INTO objets VALUES(new.a); END;
+'@
+        $definitions=(Executer-Onglet "SELECT sql FROM sqlite_schema WHERE name IN ('t`"é','ix','tr') ORDER BY rowid").jeux[0].lignes
+        $definitions.Count | Should -Be 3
+        $attendus=@{
+            CREATE=(($definitions | ForEach-Object { $_[0] }) -join ";`n`n")+';'
+            SELECT='SELECT "a", "b", "n""om", "g"|FROM "main"."t""é";'
+            INSERT='INSERT INTO "main"."t""é" ("a", "b", "n""om")|VALUES (@p1, @p2, @p3);'
+            UPDATE='UPDATE "main"."t""é"|SET "n""om" = @p1|WHERE "b" = @cle1 AND "a" = @cle2;'
+            DELETE='DELETE FROM "main"."t""é"|WHERE "b" = @cle1 AND "a" = @cle2;'
+            DROP='DROP TABLE "main"."t""é";'
+        }
+        foreach ($script in $attendus.Keys) {
+            (Invoke-ObjetTest script table 't"é' $script).sql | Should -BeExactly $attendus[$script].Replace('|',"`n")
+        }
+        (Invoke-ObjetTest script table objets DELETE).sql | Should -Match 'WHERE "rowid" = @cle1;'
+        (Executer-Onglet 'SELECT count(*) FROM "t""é"').jeux[0].lignes[0][0] | Should -Be 0
+    }
+
+    It 'lit les 2 105 lignes de la table par lots sans LIMIT ni plafond' {
+        $null=Executer-Onglet 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2105) INSERT INTO objets SELECT i FROM n'
+        $sql=(Invoke-ObjetTest script table objets SELECT).sql
+        $sql | Should -Not -Match 'LIMIT'
+        $corps=@{id=$base.id;onglet=$a.id;sql=$sql;flux=$true}
+        $r=Invoke-PsSqliteSimulation $etat /api/modules/requete/executer ($corps|ConvertTo-Json)
+        $lots=@($r.Texte.Trim().Split([char]10) | ForEach-Object { ConvertFrom-Json $_ })
+        $lots.Count | Should -BeGreaterThan 4
+        $lots[-1].jeux[0].nombre | Should -Be 2105
+        $lots[-1].jeux[0].plafondAtteint | Should -BeFalse
+        $lots[-2].lignes[-1][0] | Should -Be '2105'
+    }
+
+    It 'teste la sélection, remplace la vue confirmée et restaure la définition et son déclencheur sur erreur' {
+        $null=Executer-Onglet 'CREATE VIEW v(x) AS SELECT 1; CREATE VIEW autre AS SELECT * FROM [V]; CREATE TRIGGER suivi INSTEAD OF INSERT ON v BEGIN INSERT INTO objets VALUES(new.x); END;'
+        (Invoke-ObjetTest definition view v).sql | Should -BeExactly 'CREATE VIEW "v"(x) AS SELECT 1'
+        (Invoke-ObjetTest script view v CREATE).sql | Should -BeExactly 'CREATE VIEW v(x) AS SELECT 1;'
+        (Invoke-ObjetTest script view v DROP).sql | Should -BeExactly 'DROP VIEW "main"."v";'
+        { Invoke-ObjetTest script view v UPDATE } | Should -Throw '*400*'
+        foreach ($sql in 'DELETE FROM objets','CREATE TABLE v(x)','CREATE VIEW autre AS SELECT 2','CREATE VIEW v AS SELECT 2; DROP TABLE objets','CREATE TEMP VIEW v AS SELECT 2') {
+            { Invoke-ObjetTest modifier view v $sql } | Should -Throw '*400*'
+        }
+        $sql='/* AS */ CREATE VIEW "v"(x) AS WITH n(i) AS (SELECT 2) SELECT i FROM n; -- fin'
+        $essai=Invoke-ObjetTest tester view v $sql
+        $essai.sql | Should -BeExactly 'WITH n(i) AS (SELECT 2) SELECT i FROM n;'
+        $essai.debut | Should -Be $sql.IndexOf('WITH')
+        $r=Invoke-ObjetTest modifier view v $sql
+        $r.confirmer | Should -BeTrue
+        $r.dependances | Should -Contain 'Vue autre'
+        $r.dependances | Should -Contain 'Déclencheur suivi'
+        (Executer-Onglet 'SELECT * FROM autre').jeux[0].lignes[0][0] | Should -Be 1
+        (Invoke-ObjetTest modifier view v $sql $r.accord).confirmer | Should -BeFalse
+        $invalide='CREATE VIEW v AS SELECT * FROM absente'
+        $r=Invoke-ObjetTest modifier view v $invalide
+        { Invoke-ObjetTest modifier view v $invalide $r.accord } | Should -Throw '*400*'
+        $bilan=Executer-Onglet 'INSERT INTO v VALUES(12); SELECT * FROM autre; SELECT * FROM objets;'
+        $bilan.jeux[0].lignes[0][0] | Should -Be 2
+        $bilan.jeux[1].lignes[0][0] | Should -Be '12'
+        $r=Invoke-ObjetTest renommer view v suite
+        $r.dependances | Should -Contain 'Vue autre'
+        (Invoke-ObjetTest renommer view v suite $r.accord).confirmer | Should -BeFalse
+        $r=Invoke-ObjetTest supprimer view suite
+        $r.dependances | Should -Contain 'Déclencheur suivi'
+        (Invoke-ObjetTest supprimer view suite '' $r.accord).confirmer | Should -BeFalse
+        { Invoke-ObjetTest definition view suite } | Should -Throw '*400*'
+    }
+
+    It 'contrôle les dépendances, le nombre de lignes, la confirmation et la transaction lors du DROP' {
+        $null=Executer-Onglet @'
+INSERT INTO objets VALUES('a');
+CREATE VIEW liste AS SELECT x FROM objets;
+CREATE TRIGGER trace AFTER DELETE ON objets BEGIN SELECT 1; END;
+CREATE TABLE enfant(y REFERENCES objets(x) DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO enfant VALUES('a');
+'@
+        $r=Invoke-ObjetTest renommer table objets 'd"ici'
+        $r.confirmer | Should -BeTrue
+        $r.dependances | Should -Contain 'Vue liste'
+        $r.dependances | Should -Contain 'Déclencheur trace'
+        (Invoke-ObjetTest renommer table objets 'd"ici' $r.accord).confirmer | Should -BeFalse
+        $r=Invoke-ObjetTest supprimer table 'd"ici'
+        $r.confirmer | Should -BeTrue
+        $r.lignes | Should -Be 1
+        $r.dependances | Should -Contain 'Vue liste'
+        $r.dependances | Should -Contain 'Déclencheur trace'
+        $r.dependances | Should -Contain 'Clé étrangère de enfant (y, ON DELETE NO ACTION)'
+        $null=Executer-Onglet 'INSERT INTO "d""ici" VALUES(2)'
+        $r=Invoke-ObjetTest supprimer table 'd"ici' '' $r.accord
+        $r.confirmer | Should -BeTrue
+        $r.lignes | Should -Be 2
+        { Invoke-ObjetTest supprimer table 'd"ici' '' $r.accord } | Should -Throw '*400*'
+        (Executer-Onglet 'SELECT * FROM liste').jeux[0].nombre | Should -Be 2
+        $null=Executer-Onglet 'DELETE FROM enfant'
+        $r=Invoke-ObjetTest supprimer table 'd"ici'
+        (Invoke-ObjetTest supprimer table 'd"ici' '' $r.accord).confirmer | Should -BeFalse
+        (Executer-Onglet 'SELECT * FROM "d""ici"').messages[0].erreur | Should -Match 'no such table'
+    }
+
+    It 'autorise la lecture du SQL et refuse les changements de schéma en lecture seule' {
+        $null=Executer-Onglet 'CREATE VIEW v AS SELECT 1'
+        $base=Invoke-PsSqliteJson $etat /api/ouvrir @{chemin=$chemin;lectureSeule=$true}
+        (Invoke-ObjetTest definition view v).sql | Should -BeExactly 'CREATE VIEW "v" AS SELECT 1'
+        (Invoke-ObjetTest tester view v 'CREATE VIEW v AS SELECT 2').sql | Should -Be 'SELECT 2'
+        foreach ($action in 'renommer','supprimer','modifier') {
+            { Invoke-ObjetTest $action view v 'CREATE VIEW v AS SELECT 2' } | Should -Throw '*403*'
+            { Invoke-ObjetTest $action table objets autre } | Should -Throw '*403*'
+            { $etat.Sessions[$base.id].ObjetRequete($action,'view','v','','') } | Should -Throw '*lecture seule*'
+        }
     }
 
     It 'exécute uniquement la sélection avec ses propres jeux et leur plafond' {

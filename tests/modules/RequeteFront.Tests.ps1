@@ -4,7 +4,9 @@ Describe 'Fenêtres SQL avec Preact et DOM simulé' {
     It 'exerce les menus, les raccourcis, la grille, les diagnostics et les choix de fermeture' {
         $ressources=[ordered]@{}
         foreach ($route in '/icones.js','/vendor/preact.umd.js','/vendor/htm.umd.js','/textes.js',
-            '/editeur-sql.js','/grille.js','/registre.js','/textes/requete.js','/modules/requete.js','/application.js') {
+            '/editeur-sql.js','/grille.js','/registre.js','/textes/requete.js','/modules/requete.js',
+            '/textes/jointures.js','/modules/jointures.js','/textes/a-propos.js','/modules/a-propos.js',
+            '/textes/import-csv.js','/modules/import-csv.js','/textes/edition-donnees.js','/modules/edition-donnees.js','/application.js') {
             $ressources[$route]=$fichiers[$route].Texte
         }
         $json=Join-Path $TestDrive 'requete.json'
@@ -40,7 +42,7 @@ class Element {
   replaceChild(n,v){this.insertBefore(n,v);v.remove()}
   addEventListener(n,e){this.events[n]=e}
   removeEventListener(n){delete this.events[n]}
-  click(){if(!this.disabled)return this.events.click?.call(this,{type:"click",target:this})}
+  click(){if(!this.disabled)return this.events.click?.call(this,{type:"click",target:this,currentTarget:this})}
   createTHead(){return this.appendChild(new Element("thead"))}
   createTBody(){return this.appendChild(new Element("tbody"))}
   insertRow(){return this.appendChild(new Element("tr"))}
@@ -81,6 +83,9 @@ global.localStorage={getItem:k=>memoire.get(k),setItem:(k,v)=>memoire.set(k,v)};
 global.location={host:"localhost:8781"};
 const base={id:"base",nom:"été.sqlite",chemin:"D:\\été.sqlite"};
 const objet={nom:'v"ue',type:"view",nombre:1,cles:[],colonnes:[{nom:'n"om'},{nom:"taille"}]};
+const table={...objet,nom:'t"é',type:"table"};
+let catalogue=[objet];
+const definitionVue='CREATE VIEW "v""ue" AS\nSELECT 1';
 const appels=[];
 let numero=0,attendre,transaction=false;
 global.fetch=async (url,opt)=>{
@@ -96,7 +101,13 @@ global.fetch=async (url,opt)=>{
     if(url==="/api/arret" && refus)return {ok:false,json:async()=>({erreur:"Transaction dans une autre page."})};
     return ok({});
   }
-  if(url==="/api/schema?id=base")return ok([objet]);
+  if(url==="/api/schema?id=base")return ok(catalogue);
+  if(url==="/api/modules/requete/objet"){
+    if(p.action==="definition")return ok({sql:definitionVue});
+    if(p.action==="script")return ok({sql:p.argument+" TABLE test;"});
+    if(p.action==="tester")return ok({sql:"SELECT 2",debut:p.argument.indexOf("SELECT")});
+    return ok({confirmer:!p.accord,accord:"oui",dependances:["Vue liée"],lignes:42});
+  }
   if(url.startsWith("/api/dossier?"))return ok({chemin:"D:\\",entrees:[]});
   if(url==="/api/modules/requete/ouvrir")return ok({...base,id:"q"+(++numero)});
   if(url.endsWith("/enregistrer"))return ok({nom:"été.sql",chemin:p.chemin,confirmer:!p.remplacer});
@@ -307,6 +318,124 @@ const menu=async (element,texte)=>{
   assert.match(root.textContent,/Transaction dans une autre page/);
   assert.equal(actif().querySelector("textarea").value,"BEGIN");
   await presence();
+  {
+  // Réunir les contributions réelles des modules, y compris les commandes sans groupe.
+  catalogue=[table,objet];
+  await vm.runInThisContext('contexteModule("requete").actualiserSchema()');
+  const noeud=nom=>root.querySelector(".arbre").querySelectorAll(".noeud-ligne").find(el=>el.querySelector(".noeud-nom").textContent===nom);
+  const contexte=el=>{geste(el,"keydown",{key:"F10",shiftKey:true});return document.getElementById("menu-modules")};
+  const libelles=zone=>zone.querySelectorAll("button").map(b=>b.textContent);
+  const commun=["Sélectionner les 200 premières lignes",premier,"Sélectionner toutes les lignes","Compter les lignes"];
+  const suite=["Ouvrir dans le concepteur de requête","Renommer…","Supprimer…","Actualiser","À propos de PS-SQLITE"];
+  const edition="Modifier les 200 premières lignes",importer="Importer un CSV dans cette table";
+  const modifier="Modifier la vue…",scripts="Générer un script";
+  const menuTable=[...commun,edition,scripts,importer,...suite];
+  assert.deepEqual(libelles(contexte(noeud(base.nom))),["Nouvelle requête",suite.at(-1)]);
+  await touche("Escape",false);
+  assert.deepEqual(libelles(contexte(noeud(objet.nom))),[...commun,modifier,scripts,...suite]);
+  bouton(scripts,document.getElementById("menu-modules")).click();
+  assert.deepEqual(libelles(document.getElementById("sous-menu-modules")),["CREATE","SELECT","DROP"]);
+  await touche("Escape",false);
+  assert.equal(document.activeElement.textContent,scripts);
+  await touche("Escape",false);
+  assert.equal(document.activeElement,noeud(objet.nom));
+  noeud(table.nom).click();await tour();
+  assert.deepEqual(libelles(contexte(noeud("taille"))),[suite.at(-1)]);
+  await touche("Escape",false);
+  const principal=contexte(noeud(table.nom));
+  assert.deepEqual(libelles(principal),menuTable);
+  assert.equal(principal.children.filter(e=>e.role==="separator").length,6);
+  assert.equal(document.activeElement.textContent,commun[0]);
+  for(let i=0;i<5;i++)await touche("ArrowDown",false);
+  assert.equal(document.activeElement.textContent,scripts);
+  await touche("ArrowRight",false);
+  const modeles=["CREATE","SELECT","INSERT","UPDATE","DELETE","DROP"];
+  assert.deepEqual(libelles(document.getElementById("sous-menu-modules")),modeles);
+  assert.equal(document.activeElement.textContent,"CREATE");
+  await touche("ArrowLeft",false);
+  assert.equal(document.activeElement.textContent,scripts);
+  await touche("Enter",false);
+  await touche("ArrowUp",false);
+  assert.equal(document.activeElement.textContent,"DROP");
+  const executions=()=>appels.filter(a=>a.url.endsWith("/executer")).length;
+  const avant=executions(),ongletsAvant=onglets().length;
+  await touche("Enter",false);
+  assert.equal(actif().querySelector("textarea").value,"DROP TABLE test;");
+  global.confirm=()=>false;
+  await touche("F5",false);
+  assert.equal(executions(),avant);
+  for(const script of modeles.slice(0,-1)){
+    bouton(scripts,contexte(noeud(table.nom))).click();
+    bouton(script,document.getElementById("sous-menu-modules")).click();await tour();
+    assert.equal(actif().querySelector("textarea").value,script+" TABLE test;");
+  }
+  assert.equal(onglets().length,ongletsAvant+6);
+  assert.equal(executions(),avant);
+  for(const cible of [table,objet]){
+    for(const [i,texte] of commun.entries()){
+      await menu(noeud(cible.nom),texte);
+      const colonnes=i===3?"count(*)":'"n""om", "taille"';
+      const limite=["\nLIMIT 200","\nLIMIT 1000","",""][i];
+      const attendu="SELECT "+colonnes+'\nFROM "main"."'+cible.nom.replaceAll('"','""')+'"'+limite+';';
+      assert.equal(appels.at(-1).sql,attendu);
+      assert.equal(appels.at(-1).flux,true);
+      assert.equal(appels.at(-1).plafond,undefined);
+      assert.equal(actif().querySelector("textarea").value,attendu);
+    }
+  }
+  await menu(noeud(objet.nom),modifier);
+  const vueZone=actif().querySelector("textarea");
+  assert.equal(vueZone.value,definitionVue);
+  assert.equal(onglets().at(-1).querySelector(".nom").textContent,'Vue · v"ue');
+  assert.equal(actif().querySelector(".sql-mot").textContent,"CREATE");
+  assert.equal(actif().querySelector(".sql-gouttiere").textContent,"1\n2");
+  saisir(vueZone,definitionVue.replace("SELECT 1","SELECT 2"));
+  assert.match(onglets().at(-1).textContent,/\*/);
+  await touche("F5",false);
+  assert.equal(appels.at(-1).sql,"SELECT 2");
+  let question,accord=false;
+  global.confirm=texte=>{question=texte;return accord};
+  await touche("s");
+  assert.match(question,/Vue liée/);
+  assert.equal(appels.at(-1).accord,undefined);
+  assert.match(onglets().at(-1).textContent,/\*/);
+  accord=true;
+  await touche("s");
+  assert.equal(appels.at(-2).accord,"oui");
+  assert.equal(appels.at(-2).argument,vueZone.value);
+  assert.equal(appels.at(-1).url,"/api/schema?id=base");
+  assert.doesNotMatch(onglets().at(-1).textContent,/\*/);
+  base.lectureSeule=true;
+  const grise=contexte(noeud(table.nom));
+  assert.deepEqual(libelles(grise),menuTable);
+  for(const nom of [edition,importer,"Renommer…","Supprimer…"]){
+    assert.ok(bouton(nom,grise).disabled);
+    assert.match(bouton(nom,grise).title,/lecture seule/);
+  }
+  await touche("Escape",false);
+  await menu(noeud(objet.nom),modifier);
+  assert.ok(bouton("Enregistrer la vue",actif()).disabled);
+  assert.match(bouton("Enregistrer la vue",actif()).title,/lecture seule/);
+  const nombreAppels=appels.length;
+  await touche("s");
+  assert.equal(appels.length,nombreAppels);
+  base.lectureSeule=false;
+  accord=false;
+  await menu(noeud(table.nom),"Supprimer…");
+  assert.match(question,/t"é.*\n42 lignes/);
+  assert.match(question,/Vue liée/);
+  assert.equal(appels.at(-1).accord,undefined);
+  accord=true;
+  global.prompt=()=>"suite";
+  await menu(noeud(table.nom),"Renommer…");
+  assert.match(question,/suite/);
+  assert.equal(appels.at(-2).accord,"oui");
+  assert.match(root.querySelector(".avis-objet").textContent,/suite/);
+  await menu(noeud(objet.nom),"Supprimer…");
+  assert.match(actif().querySelector(".avis-objet").textContent,/supprim/);
+  await menu(onglets()[0],"Fermer les autres");
+  onglets()[0].querySelector(".onglet-selection").click();await tour();
+  }
   refus=false;
   saisir(actif().querySelector("textarea"),"BEGIN");await touche("e");
   await fermer("Quitter","Annuler");
