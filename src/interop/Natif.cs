@@ -45,9 +45,61 @@ internal static class N {
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern long sqlite3_last_insert_rowid(IntPtr db);
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_complete(IntPtr sql);
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_extended_errcode(IntPtr db);
+    [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_total_changes(IntPtr db);
+    // Fonctions récentes : ne jamais les appeler directement, passer par Changes, TotalChanges,
+    // EtatTransaction et PositionErreur. Windows 10 fournit une winsqlite3 bien plus ancienne
+    // (3.23 et 3.29 constatées) où ces points d'entrée n'existent pas.
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern long sqlite3_changes64(IntPtr db);
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern long sqlite3_total_changes64(IntPtr db);
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_txn_state(IntPtr db, IntPtr schema);
+
+    public static readonly int VersionReelle = sqlite3_libversion_number();
+    // PSSQLITE_SIMULER_VERSION sert aux tests : elle ne peut que baisser la version vue par l'application.
+    public static readonly int Version = VersionVue(Environment.GetEnvironmentVariable("PSSQLITE_SIMULER_VERSION"));
+    public static bool Simulee { get { return Version != VersionReelle; } }
+    public static string VersionTexte { get { return Texte(Version); } }
+    // Texte unique pour la barre d'état, « À propos » et la console.
+    public static string VersionAffichee { get {
+        string reelle = PtrToStr(sqlite3_libversion());
+        return Simulee ? VersionTexte + " (simulée, réelle " + reelle + ")" : reelle;
+    } }
+    public static string Texte(int v) { return (v / 1000000) + "." + (v / 1000 % 1000) + "." + (v % 1000); }
+    static int VersionVue(string s) {
+        if (String.IsNullOrEmpty(s)) return VersionReelle;
+        string[] p = s.Trim().Split('.');
+        int a, b, c = 0;
+        if (p.Length < 2 || p.Length > 3 || !Int32.TryParse(p[0], out a) || !Int32.TryParse(p[1], out b) ||
+            (p.Length == 3 && !Int32.TryParse(p[2], out c)) || a != 3 || b < 0 || b > 999 || c < 0 || c > 999)
+            return VersionReelle;
+        int v = a * 1000000 + b * 1000 + c;
+        return v < VersionReelle ? v : VersionReelle;
+    }
+    static volatile bool sans64, sansEtat, sansPosition;
+    public static long Changes(IntPtr db) {
+        if (Version >= 3037000 && !sans64) {
+            try { return sqlite3_changes64(db); } catch (EntryPointNotFoundException) { sans64 = true; }
+        }
+        return sqlite3_changes(db);
+    }
+    public static long TotalChanges(IntPtr db) {
+        if (Version >= 3037000 && !sans64) {
+            try { return sqlite3_total_changes64(db); } catch (EntryPointNotFoundException) { sans64 = true; }
+        }
+        return sqlite3_total_changes(db);
+    }
+    // 0 aucune, 1 lecture, 2 écriture ; -1 : transaction ouverte dont la DLL ne sait pas dire le mode.
+    public static int EtatTransaction(IntPtr db) {
+        if (Version >= 3034000 && !sansEtat) {
+            try { return sqlite3_txn_state(db, IntPtr.Zero); } catch (EntryPointNotFoundException) { sansEtat = true; }
+        }
+        return sqlite3_get_autocommit(db) != 0 ? 0 : -1;
+    }
+    public static bool PositionDisponible { get { return Version >= 3038000 && !sansPosition; } }
+    // -1 si la position de l'erreur est inconnue.
+    public static int PositionErreur(IntPtr db) {
+        if (!PositionDisponible) return -1;
+        try { return sqlite3_error_offset(db); } catch (EntryPointNotFoundException) { sansPosition = true; return -1; }
+    }
     public static IntPtr Utf8(string s)
     {
         if (s == null) return IntPtr.Zero;

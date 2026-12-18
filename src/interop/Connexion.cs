@@ -86,10 +86,7 @@ public sealed partial class Connexion : IDisposable {
         if (rc == 0) return;
         int pos = -1;
         string message = db == IntPtr.Zero ? "Ouverture impossible." : N.PtrToStr(N.sqlite3_errmsg(db));
-        if (db != IntPtr.Zero) {
-            try { pos = N.sqlite3_error_offset(db); }
-            catch (EntryPointNotFoundException) { }
-        }
+        if (db != IntPtr.Zero) pos = N.PositionErreur(db);
         if (rc == 9) message = "Requête interrompue.";
         int etendu = db == IntPtr.Zero ? rc : N.sqlite3_extended_errcode(db);
         throw new ErreurSql(rc,message,pos < 0 ? -1 : debut + pos,etendu);

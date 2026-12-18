@@ -16,7 +16,7 @@ public sealed partial class Connexion {
     public static string CapacitesJointures() {
         using (var c = new Connexion(":memory:",false,true)) {
             return Json.Texte(new Hashtable {
-                {"sqlite",N.PtrToStr(N.sqlite3_libversion())},
+                {"sqlite",N.VersionAffichee},
                 {"right",c.SonderJointure("RIGHT",1,2)},
                 {"full",c.SonderJointure("FULL",2,3)}
             });

@@ -281,7 +281,7 @@ public sealed partial class Connexion {
     }
 
     internal string TablesCsv() {
-        List<object[]> tables = N.sqlite3_libversion_number() >= 3037000
+        List<object[]> tables = N.Version >= 3037000
             ? Lire("PRAGMA main.table_list").Where(r => (string)r[2] == "table" || (string)r[2] == "virtual").Select(r => new[] { r[1] }).ToList()
             : Lire("SELECT name FROM main.sqlite_master WHERE type='table'");
         return Json.Texte(tables.Select(r => (string)r[0])
@@ -326,7 +326,7 @@ public sealed partial class Connexion {
             throw new ArgumentException("Donnez un nom et un type pour chaque colonne du CSV.");
         if (o.ColonneCle < 0 || o.ColonneCle > p.Noms.Length || o.AvecId && o.ColonneCle > 0)
             throw new ArgumentException("Le choix de clé primaire est invalide.");
-        if (o.Strict && N.sqlite3_libversion_number() < 3037000)
+        if (o.Strict && N.Version < 3037000)
             throw new ArgumentException("Les tables STRICT exigent SQLite 3.37 ou plus récent.");
         var definitions = new List<string>();
         var utilises = new HashSet<string>(StringComparer.Ordinal);
@@ -350,7 +350,7 @@ public sealed partial class Connexion {
 
     void PreparerAjoutCsv(ApercuImportCsv a, OptionsImportCsv o, DestinationImportCsv p) {
         string argument = "(" + CiterCsv(o.Table) + ")";
-        bool strict = N.sqlite3_libversion_number() >= 3037000 &&
+        bool strict = N.Version >= 3037000 &&
             Lire("PRAGMA main.table_list" + argument).Any(r => (long)r[5] != 0);
         var colonnes = Lire("PRAGMA main.table_xinfo" + argument);
         if (colonnes.Count == 0) colonnes = Lire("PRAGMA main.table_info" + argument);

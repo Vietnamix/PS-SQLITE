@@ -69,7 +69,7 @@ public sealed partial class Connexion {
         }
 
         internal void Decrire(string table) {
-            object[] info = c.Lire("PRAGMA main.table_list").Find(r => (string)r[1] == table);
+            object[] info = c.InfoTable(table);
             if (info == null || (string)info[2] == "view" || table.StartsWith("sqlite_",StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Table utilisateur introuvable.");
             bool sansRowid = (long)info[4] != 0;
@@ -80,7 +80,7 @@ public sealed partial class Connexion {
             var declares = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // L’indice zéro est réservé à l’identité cachée, même pour WITHOUT ROWID.
             noms.Add("NULL");
-            foreach (var r in c.Lire("PRAGMA main.table_xinfo("+id+")")) {
+            foreach (var r in c.InfosColonnes(id)) {
                 string nom = (string)r[1], type = (string)r[2];
                 declares.Add(nom);
                 if ((long)r[6] == 1) continue;
@@ -115,6 +115,9 @@ public sealed partial class Connexion {
                     raison = "Lecture seule. Les trois noms du rowid sont masqués et aucun alias entier ne permet d’identifier la ligne.";
             }
             if (c.LectureSeule) raison = "Base ouverte en lecture seule.";
+            else if (raison == null && N.Version < 3035000)
+                raison = "Lecture seule. La modification des lignes demande SQLite 3.35 ou plus récent (RETURNING) ; "+
+                         "version présente : "+N.VersionTexte+".";
             projection = String.Join(", ",noms);
         }
 

@@ -9,7 +9,7 @@ public sealed partial class Connexion {
     internal Hashtable EtatRequete() {
         return new Hashtable {
             {"transaction",N.sqlite3_get_autocommit(db) == 0},
-            {"acces",N.sqlite3_txn_state(db,IntPtr.Zero)}
+            {"acces",N.EtatTransaction(db)}
         };
     }
 
@@ -101,7 +101,7 @@ public sealed partial class Connexion {
                 {"dureeMs",mesure.ElapsedMilliseconds},
                 {"fin",DateTimeOffset.Now.ToString("o",CultureInfo.InvariantCulture)},
                 // changes64 conserve la dernière écriture après un SELECT ou un DDL.
-                {"modifications",N.sqlite3_total_changes64(db) == avant ? 0L : N.sqlite3_changes64(db)}
+                {"modifications",N.TotalChanges(db) == avant ? 0L : N.Changes(db)}
             };
             if (erreur != null) {
                 var e = erreur as ErreurSql;
@@ -121,7 +121,7 @@ public sealed partial class Connexion {
                 delegate(int offset) {
                     depart = offset;
                     sauvegarde = jeux.Length;
-                    avant = N.sqlite3_total_changes64(db);
+                    avant = N.TotalChanges(db);
                     mesure.Restart();
                 };
             Action<int> finInstruction = delegate(int suite) { bilan(suite,null); };

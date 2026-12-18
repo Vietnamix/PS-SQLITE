@@ -22,6 +22,7 @@ PSModules.definirTextes("requete",{
   arreter:"Arrêter", plafond:"Plafond par jeu", horsLimites:"Choisissez un plafond entier de 1 à 100 000.",
   vide:"Saisissez une instruction SQL.", colonnes:"Aucune colonne disponible. Actualisez le schéma.",
   messages:"Messages", aucun:"Aucun message.", jeu:"Jeu", erreur:"Erreur SQLite", etendu:"code étendu",
+  incident:"Exécution interrompue", sansResultat:"Aucun résultat : l’exécution a échoué",
   ligne:"ligne", colonne:"colonne", inconnue:"Emplacement inconnu, aller au début de l’instruction",
   affectee:"ligne affectée", affectees:"lignes affectées", fin:"Fin", seconde:"s",
   transaction:"Transaction ouverte", lecture:"lecture", ecriture:"écriture", automatique:"Validation automatique",

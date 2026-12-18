@@ -26,7 +26,8 @@ public sealed partial class Connexion {
     }
 
     List<object[]> ObjetsRequete() {
-        return Lire("SELECT type,name,tbl_name,sql FROM main.sqlite_schema "+
+        // sqlite_master plutôt que sqlite_schema (3.33) : même table, nom accepté par toutes les versions.
+        return Lire("SELECT type,name,tbl_name,sql FROM main.sqlite_master "+
                     "WHERE type IN ('table','view','trigger','index') AND sql IS NOT NULL ORDER BY rowid");
     }
 
@@ -117,7 +118,7 @@ public sealed partial class Connexion {
             return String.Join(";\n\n",definitions)+";";
         }
         if (script == "DROP") return (table ? "DROP TABLE " : "DROP VIEW ")+cible+";";
-        var infos = Lire("PRAGMA main.table_xinfo("+id+")");
+        var infos = InfosColonnes(id);
         var visibles = infos.Where(r => (long)r[6] != 1).Select(r => Identifiant((string)r[1])).ToList();
         if (visibles.Count == 0) throw new ArgumentException("Aucune colonne disponible.");
         if (script == "SELECT") return "SELECT "+String.Join(", ",visibles)+"\nFROM "+cible+";";

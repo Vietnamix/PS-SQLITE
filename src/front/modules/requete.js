@@ -134,6 +134,12 @@ const LectureSQL={
     } catch (e) {
       d.erreur=e.message;
       if (d.bilan.jeux.length) d.bilan.jeux.at(-1).partiel=true;
+      // Jamais de résultat vide silencieux : l’échec va aussi dans l’onglet Messages, affiché.
+      const texte=commande || d.editeur.texte(), debut=position.debut||0;
+      d.bilan.messages.push({incident:true,erreur:e.message,position:-1,debut,
+        ligne:texte.slice(0,debut).split("\n").length,texte:sql.trim().slice(0,120),
+        modifications:0,dureeMs:Math.round(performance.now()-depart),fin:new Date().toISOString()});
+      d.messages=true;
       d.incertain=true;
       await verifier(d);
       return false;
@@ -211,10 +217,12 @@ const LectureSQL={
   }
   function message(d,m) {
     const fin=new Date(m.fin).toLocaleTimeString("fr-FR");
-    const diagnostic=m.erreur && [t.erreur+" "+m.code,t.etendu+" "+m.codeEtendu,m.erreur].join(" · ");
+    const diagnostic=m.erreur && (m.incident ? [t.incident,m.erreur] :
+      [t.erreur+" "+m.code,t.etendu+" "+m.codeEtendu,m.erreur]).join(" · ");
     return h("li",{class:m.erreur?"req-echec":""},
       EditeurSQL.extrait(m.texte,m.ligne),
-      h("div",{class:"texte-2"},nombre(m.modifications)+" "+(m.modifications===1?t.affectee:t.affectees),
+      h("div",{class:"texte-2"},m.incident ? t.sansResultat :
+        nombre(m.modifications)+" "+(m.modifications===1?t.affectee:t.affectees),
         " · "+m.dureeMs+" "+T.ms+" · "+t.fin+" "+fin),
       diagnostic && (d.commande ? h("span",null,diagnostic) :
         h("button",{type:"button",onClick:()=>d.editeur.aller(m.position<0?m.debut:m.position)},
