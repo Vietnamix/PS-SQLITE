@@ -10,6 +10,30 @@ let documents=[], documentActif=null, prochainDocument=0, menu=null;
 let dossier, chemin="", nouveau="", ro=false, recents=[];
 let choixFichier=null;
 const derniersDossiers=new Map();
+// Explorateur : catégories hors /api/schema, détails chargés à l’ouverture d’un nœud, nœuds dépliés.
+let complements=null, filtre="";
+const details=new Map(), etatNoeuds=new Map();
+const estOuvert=(cle,defaut=false)=>etatNoeuds.has(cle) ? etatNoeuds.get(cle) : defaut;
+function basculer(cle,defaut=false) { etatNoeuds.set(cle,!estOuvert(cle,defaut)); rendre(); }
+function chargerComplements(s) {
+  complements=null;
+  details.clear();
+  const activation=activationSession;
+  api("schema/complements?id="+encodeURIComponent(s.id)).then(
+    c=>{ if (s===active && activation===activationSession) { complements=c; rendre(); } },
+    e=>{ if (s===active && activation===activationSession) { complements={erreur:e.message}; rendre(); } });
+}
+function detailObjet(o) {
+  const cle=active.id+"\n"+o.nom;
+  let d=details.get(cle);
+  if (!d) {
+    d={etat:"chargement"};
+    details.set(cle,d);
+    api("schema/objet?id="+encodeURIComponent(active.id)+"&nom="+encodeURIComponent(o.nom)).then(
+      r=>{ d.etat="ok"; d.donnees=r; },e=>{ d.etat="erreur"; d.erreur=e.message; }).finally(()=>rendre());
+  }
+  return d;
+}
 try {
   const liste = JSON.parse(localStorage.getItem("psql.recents"));
   if (Array.isArray(liste)) recents = liste.filter(p => typeof p === "string").slice(0,10);
@@ -182,6 +206,7 @@ function contexteModule(module, cible={session:active}, doc, depuisMenu=false) {
       if (erreurLecture) throw erreurLecture;
       derniereLectureSchema=lecture;
       schema=nouveauSchema;
+      chargerComplements(active);
       if (selection) selection=schema.find(o=>o.nom===selection.nom && o.type===selection.type) ?? null;
       rendre();
       return schema;
@@ -389,6 +414,8 @@ async function accueil() {
   documentActif=null;
   active=selection=null;
   schema=[];
+  complements=null;
+  details.clear();
   rendre();
   if (!dossier) await naviguer(cap.dossier);
 }
@@ -402,6 +429,7 @@ async function choisir(s) {
   if (lecture>derniereLectureSchema) {
     derniereLectureSchema=lecture;
     schema=nouveauSchema;
+    chargerComplements(s);
   }
   attente=false; rendre();
 }
@@ -441,39 +469,158 @@ function lire(objet) {
   if (lecture) return lecture.a.executer(lecture.contexte);
 }
 
+// Flèches haut et bas : nœud voisin ; droite et gauche : déplier ou replier ; Début et Fin.
+function clavierArbre(e) {
+  if (e.altKey || e.ctrlKey || !["ArrowDown","ArrowUp","ArrowRight","ArrowLeft","Home","End"].includes(e.key)) return;
+  const lignes=[...e.currentTarget.querySelectorAll(".noeud-ligne")];
+  const i=lignes.indexOf(document.activeElement);
+  if (i<0) return;
+  e.preventDefault();
+  const aller=j=>lignes[Math.max(0,Math.min(lignes.length-1,j))].focus();
+  const el=lignes[i], cle=el.dataset.cle;
+  if (e.key==="ArrowDown") aller(i+1);
+  else if (e.key==="ArrowUp") aller(i-1);
+  else if (e.key==="Home") aller(0);
+  else if (e.key==="End") aller(lignes.length-1);
+  else if (cle) {
+    const ouvert=el.getAttribute("aria-expanded")==="true";
+    if ((e.key==="ArrowRight")!==ouvert) {
+      basculer(cle,el.dataset.defaut==="1");
+      requestAnimationFrame(()=>[...document.querySelectorAll(".arbre .noeud-ligne")].find(l=>l.dataset.cle===cle)?.focus());
+    } else if (e.key==="ArrowRight") aller(i+1);
+  }
+}
+
 function Explorateur() {
-  function noeud(niveau,icone,nom,info,fn,sel=false,aide=nom,cible) {
-    return div("noeud "+(sel?"selectionne ":"")+(niveau===0?"base":""),
-      h(fn?"button":"div",{class:"noeud-ligne",style:"--niveau:"+niveau,title:aide,
-        ...(fn ? {onClick:action(fn),disabled:attente} : {}),
-        ...(cible ? {tabIndex:fn ? undefined : 0,onContextMenu:e=>ouvrirMenu(e,cible),
-          ...(cible.objet && !cible.colonne ? {draggable:true,onDragStart:e=>{
+  const sansAccent=s=>String(s).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  const motif=sansAccent(filtre.trim());
+  const retenu=nom=>!motif || sansAccent(nom).includes(motif);
+  const k=x=>active.id+"|"+x;
+  const glissable=c=>c?.objet && !c.colonne && ["table","view"].includes(c.objet.type);
+  function noeud({niveau,icone,nom,info="",fn,sel=false,aide=nom,cible,cle,deplie=false,defaut=false,classe=""}) {
+    return div("noeud "+classe+(sel?" selectionne":"")+(deplie?" ouvert":"")+(niveau===0?" base":""),
+      h(fn?"button":"div",{class:"noeud-ligne",style:"--niveau:"+niveau,title:aide,role:"treeitem",
+        "data-cle":cle,"data-defaut":cle!=null && defaut ? "1" : undefined,
+        "aria-expanded":cle!=null ? String(deplie) : undefined,"aria-selected":sel ? "true" : undefined,
+        ...(fn ? {type:"button",onClick:action(fn),disabled:attente} : {tabIndex:cible ? 0 : -1}),
+        ...(cible ? {onContextMenu:e=>ouvrirMenu(e,cible),
+          ...(glissable(cible) ? {draggable:true,onDragStart:e=>{
             e.dataTransfer.effectAllowed="copy";
             e.dataTransfer.setData("application/x-ps-sqlite-objet",JSON.stringify({id:cible.session.id,nom:cible.objet.nom,type:cible.objet.type}));
           }} : {}),
-          onKeyDown:e=>{if(e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) ouvrirMenu(e,cible);}} : {})},ic(icone),
-        h("span",{class:"noeud-nom"},nom),h("span",{class:niveau===3?"noeud-type":"noeud-info"},info)));
+          onKeyDown:e=>{if(e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) ouvrirMenu(e,cible);}} : {})},
+        niveau>0 && (cle!=null ? h("span",{class:"basculer",title:T.deplier,
+          onClick:e=>{ e.stopPropagation(); e.preventDefault(); basculer(cle,defaut); }},ic("chevron-droite")) :
+          h("span",{class:"basculer vide"})),
+        ic(icone),h("span",{class:"noeud-nom"},nom),h("span",{class:niveau>=3?"noeud-type":"noeud-info"},info)));
   }
-  function groupe(type) {
-    const liste=schema.filter(o=>o.type===type);
-    return [noeud(1,"dossier-ouvert",type==="table"?T.tables:T.vues,liste.length),
-      liste.map(o=>[noeud(2,type==="table"?"table":"vue",o.nom,o.nombre==null?"?":format(o.nombre),
-        ()=>lire(o),o===selection,o.erreur || o.nom+" · "+T.premier,{session:active,objet:o}),
-        o===selection && o.colonnes.map(c=>{
-          const fk=o.cles.find(k=>k.de.toLowerCase()===c.nom.toLowerCase());
-          const cle=[c.primaire ? T.pk+" "+c.primaire : "",fk ? T.fk+" → "+fk.table+"."+(fk.vers||T.pk) : ""].filter(Boolean).join(" · ");
-          return noeud(3,c.primaire?"cle-primaire":fk?"cle-etrangere":"colonne",c.nom,
-            [c.type||T.inconnu,c.primaire?T.pkCourt:"",fk?T.fkCourt:""].filter(Boolean).join(", "),
-            null,false,[c.nom, c.type, cle].filter(Boolean).join(" · "),{session:active,objet:o,colonne:c});
-        })])];
+  // Dossier de premier niveau : filtré par nom, déplié d’office quand le filtre retient un objet.
+  function categorie(nom,titre,elements,rendu,defaut=false) {
+    const visibles=elements.filter(e=>retenu(e.nom));
+    if (motif && !visibles.length) return null;
+    const cle=k("dossier:"+nom), deplie=!!motif || estOuvert(cle,defaut);
+    return [noeud({niveau:1,icone:deplie?"dossier-ouvert":"dossier",nom:titre,info:format(visibles.length),
+      fn:()=>basculer(cle,defaut),cle,deplie,defaut,classe:"dossier"}),deplie && visibles.map(rendu)];
+  }
+  // Sous-dossier d’un objet (Colonnes, Clés…) : jamais filtré.
+  function sousDossier(cle,niveau,titre,liste,rendu,defaut=false) {
+    const deplie=liste.length>0 && estOuvert(cle,defaut);
+    return [noeud({niveau,icone:deplie?"dossier-ouvert":"dossier",nom:titre,info:format(liste.length),
+      fn:liste.length ? ()=>basculer(cle,defaut) : null,cle:liste.length ? cle : null,deplie,defaut,classe:"dossier"}),
+      deplie && liste.map(rendu)];
+  }
+  function colonne(o,c,lien,niveau) {
+    const etiquettes=[c.type||T.inconnu,c.primaire?T.pkCourt:"",lien?T.fkCourt:"",c.nonNul||c.obligatoire?"NOT NULL":"",
+      c.defaut!=null?"= "+c.defaut:"",c.generee?T.generee+" "+c.generee:"",c.autoincrement?"AUTOINCREMENT":""].filter(Boolean);
+    const cle=[c.primaire ? T.pk+" "+c.primaire : "",lien ? T.fk+" → "+lien : ""].filter(Boolean);
+    return noeud({niveau,icone:c.primaire?"cle-primaire":lien?"cle-etrangere":"colonne",nom:c.nom,
+      info:etiquettes.join(", "),aide:[c.nom,...etiquettes.slice(1),...cle].join(" · "),cible:{session:active,objet:o,colonne:c}});
+  }
+  function declencheur(x,niveau,avecTable) {
+    const quand=[x.moment,x.evenement].filter(Boolean).join(" ");
+    return noeud({niveau,icone:"declencheur",nom:x.nom,info:avecTable ? x.table+" · "+quand : quand,
+      aide:x.nom+" · "+quand+" ON "+x.table,cible:{session:active,objet:{type:"trigger",nom:x.nom,table:x.table}}});
+  }
+  function index(x,niveau,avecTable) {
+    const traits=[x.unique?"UNIQUE":"",x.partiel?T.partiel:"",x.automatique?T.automatique:""].filter(Boolean);
+    const info=[avecTable ? x.table : "",x.colonnes ? x.colonnes.join(", ") : "",...traits].filter(Boolean).join(" · ");
+    return noeud({niveau,icone:"index",nom:x.nom,info,aide:x.nom+(info?" · "+info:""),
+      cible:x.automatique ? null : {session:active,objet:{type:"index",nom:x.nom,table:x.table}}});
+  }
+  // Détail d’une table ou d’une vue, lu à l’ouverture du nœud. Les colonnes du schéma
+  // s’affichent tout de suite, le détail complet les remplace à son arrivée.
+  function detail(o,niveau,virtuelle=false) {
+    const d=detailObjet(o), r=d.donnees, base="objet:"+o.type+":"+o.nom+":";
+    const fk=r ? r.cles.etrangeres : [];
+    const lien=c=>{
+      if (r) {
+        const f=fk.find(f=>f.de.some(x=>String(x).toLowerCase()===c.nom.toLowerCase()));
+        return f && f.table+"."+(f.vers[f.de.findIndex(x=>String(x).toLowerCase()===c.nom.toLowerCase())] ?? T.pk);
+      }
+      const f=o.cles?.find(f=>f.de.toLowerCase()===c.nom.toLowerCase());
+      return f && f.table+"."+(f.vers||T.pk);
+    };
+    const resultat=[sousDossier(k(base+"colonnes"),niveau,T.colonnes,r ? r.colonnes : o.colonnes||[],
+      c=>colonne(o,c,lien(c),niveau+1),true)];
+    if (d.etat==="erreur") resultat.push(noeud({niveau,icone:"avertissement",nom:d.erreur,classe:"estompe"}));
+    if (!r || virtuelle) {
+      if (!r && d.etat==="chargement") resultat.push(noeud({niveau,icone:"horloge",nom:T.chargement,classe:"estompe"}));
+      return resultat;
+    }
+    if (r.type==="table") {
+      const cles=[...(r.cles.primaire.length ? [{pk:true,nom:T.pk+" ("+r.cles.primaire.join(", ")+")"}] : []),
+        ...fk.map(f=>({nom:T.fk+" ("+f.de.join(", ")+") → "+f.table+(f.vers.some(v=>v!=null) ? " ("+f.vers.map(v=>v??T.pk).join(", ")+")" : ""),f}))];
+      resultat.push(
+        sousDossier(k(base+"cles"),niveau,T.cles,cles,x=>noeud({niveau:niveau+1,icone:x.pk?"cle-primaire":"cle-etrangere",
+          nom:x.nom,info:x.f ? "ON DELETE "+x.f.surSuppr+" · ON UPDATE "+x.f.surMaj : "",aide:x.nom})),
+        sousDossier(k(base+"contraintes"),niveau,T.contraintes,r.contraintes,x=>noeud({niveau:niveau+1,icone:"contrainte",
+          nom:x.nom||x.type,info:x.definition,aide:(x.nom ? x.nom+" · " : "")+x.definition})),
+        sousDossier(k(base+"index"),niveau,T.index,r.index,x=>index(x,niveau+1,false)));
+    }
+    resultat.push(sousDossier(k(base+"declencheurs"),niveau,T.declencheurs,r.declencheurs,x=>declencheur(x,niveau+1,false)));
+    return resultat;
+  }
+  function objet(o,niveau=2,icone=o.type==="table"?"table":"vue",info) {
+    const cle=k("objet:"+o.type+":"+o.nom), deplie=estOuvert(cle,o===selection);
+    return [noeud({niveau,icone,nom:o.nom,info:info ?? (o.nombre==null?"?":format(o.nombre)),fn:()=>lire(o),sel:o===selection,
+      aide:o.erreur || o.nom+" · "+T.premier,cible:{session:active,objet:o},cle,deplie,defaut:o===selection}),
+      deplie && detail(o,niveau+1)];
+  }
+  function racine() {
+    const c=complements || {};
+    const virtuelles=c.virtuelles || [];
+    const aParte=new Set(virtuelles.flatMap(v=>[v.nom,...v.auxiliaires]));
+    const parNom=nom=>schema.find(o=>o.type==="table" && o.nom===nom);
+    const systeme=x=>({type:"systeme",nom:x.nom,nombre:x.nombre,colonnes:[],cles:[]});
+    return [
+      categorie("tables",T.tables,schema.filter(o=>o.type==="table" && !aParte.has(o.nom)),o=>objet(o),true),
+      categorie("vues",T.vues,schema.filter(o=>o.type==="view"),o=>objet(o),true),
+      virtuelles.length>0 && categorie("virtuelles",T.virtuelles,virtuelles,v=>{
+        const o=parNom(v.nom);
+        if (!o) return noeud({niveau:2,icone:"table-virtuelle",nom:v.nom,info:v.module||""});
+        const cle=k("objet:virtuelle:"+v.nom), deplie=estOuvert(cle);
+        const auxiliaires=v.auxiliaires.map(parNom).filter(Boolean);
+        return [noeud({niveau:2,icone:"table-virtuelle",nom:v.nom,info:[v.module,o.nombre==null?"":format(o.nombre)].filter(Boolean).join(" · "),
+          fn:()=>lire(o),sel:o===selection,aide:v.nom+" · "+(v.module||""),cible:{session:active,objet:o},cle,deplie}),
+          deplie && [detail(o,3,true),sousDossier(k("objet:virtuelle:"+v.nom+":auxiliaires"),3,T.auxiliaires,auxiliaires,
+            a=>objet(a,4,"table-systeme"))]];
+      }),
+      c.systeme?.length>0 && categorie("systeme",T.systeme,c.systeme,x=>noeud({niveau:2,icone:"table-systeme",nom:x.nom,
+        info:x.nombre==null?"":format(x.nombre),fn:()=>lire(systeme(x)),aide:x.nom,cible:{session:active,objet:systeme(x)}})),
+      c.index?.length>0 && categorie("index",T.index,c.index,x=>index(x,2,true)),
+      c.declencheurs?.length>0 && categorie("declencheurs",T.declencheurs,c.declencheurs,x=>declencheur(x,2,true)),
+      c.erreur && noeud({niveau:1,icone:"avertissement",nom:c.erreur,classe:"estompe"})];
   }
   return h("aside",{class:"panneau gauche"},
     div("panneau-entete",h("span",{class:"titre"},T.objets),
       btn("ouvrir",T.ouvrir,accueil,"btn-icone btn-petit",attente),
       btn("actualiser",T.actualiser,()=>choisir(active),"btn-icone btn-petit",!active||attente)),
-    div("panneau-corps",sessions.length ? div("arbre",sessions.map(s=>[
-      noeud(0,"base",s.nom,s.lectureSeule?T.ro:"",()=>choisir(s),active===s,s.chemin,{session:s}),
-      active===s && [groupe("table"),groupe("view")]])) :
+    active && div("filtre-arbre",h("input",{class:"saisie",type:"search",placeholder:T.filtrer,"aria-label":T.filtrer,
+      value:filtre,onInput:e=>{ filtre=e.currentTarget.value; rendre(); }})),
+    div("panneau-corps",sessions.length ? h("div",{class:"arbre",role:"tree","aria-label":T.objets,onKeyDown:clavierArbre},
+      sessions.map(s=>[
+        noeud({niveau:0,icone:"base",nom:s.nom,info:s.lectureSeule?T.ro:"",fn:()=>choisir(s),sel:active===s,aide:s.chemin,cible:{session:s}}),
+        active===s && racine()])) :
       div("vide",ic("base"),h("strong",null,T.aucune),T.aide)));
 }
 
@@ -684,7 +831,8 @@ function rendre() {
   const base=doc?.session || active;
   const app=div("app",
     h("header",{class:"barre-haut"},
-      div("marque",ic("marque"),h("span",{class:"marque-nom"},T.marque,h("span",null,T.produit))),
+      div("marque",ic("marque"),h("span",{class:"marque-nom"},T.marque,h("span",null,T.produit)),
+        cap?.produitVersion && h("span",{class:"marque-edition",title:T.version+" "+cap.produitVersion},"v"+cap.produitVersion)),
       btn("accueil",T.accueil,accueil,"btn-discret",attente),
       div("centre",ic("base"),h("span",{class:"tronque",title:active?.chemin},active?.nom||(sessions.length?T.choixBase:T.aucune)),
         active && h("span",{class:"indicateur "+(active.lectureSeule?"actif indicateur-lecture-seule":"")},mode(active))),

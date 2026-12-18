@@ -285,7 +285,7 @@ const LectureSQL={
       const libelle=renommer?t.renommerObjet:supprimer?t.supprimerObjet:t.remplacerVue;
       const cible="« "+nom+" »"+(renommer?" "+t.en+" « "+argument+" »":"");
       const lignes=r.lignes==null?"":"\n"+nombre(r.lignes)+" "+(r.lignes===1?T.ligne:T.lignes);
-      const suite=supprimer?(type==="table"?t.perte:t.perteVue):type==="view"?t.references:"";
+      const suite=supprimer?(type==="table"?t.perte:type==="view"?t.perteVue:""):type==="view"?t.references:"";
       if (!window.confirm((renommer||supprimer?libelle+" ("+T[type]+")":libelle)+" "+cible+" ?"+lignes+dependances(r)+(suite?"\n\n"+suite:""))) return false;
       accord=r.accord;
     }
@@ -393,12 +393,13 @@ const LectureSQL={
   async function ouvrir(contexte,objet,{limite=1000,compter=false,script,vue=false}={}) {
     if (!contexte.disponible()) return;
     const lecture=objet && !script && !vue;
-    if (lecture && !compter && !objet.colonnes.length) throw Error(objet.erreur||t.colonnes);
+    // Une table système (sqlite_master…) n’a pas de colonnes au catalogue : lecture par *.
+    if (lecture && !compter && !objet.colonnes.length && objet.type!=="systeme") throw Error(objet.erreur||t.colonnes);
     await contexte.activerSession();
     if (!contexte.disponible()) return;
     let initial="";
     if (lecture) {
-      const projection=compter?"count(*)":objet.colonnes.map(c=>citer(c.nom)).join(", ");
+      const projection=compter?"count(*)":objet.colonnes.length?objet.colonnes.map(c=>citer(c.nom)).join(", "):"*";
       initial="SELECT "+projection+'\nFROM "main".'+citer(objet.nom)+(limite && !compter?"\nLIMIT "+limite:"")+";";
     } else if (script || vue) {
       const r=await objetApi(contexte,objet,vue?"definition":"script",script);
@@ -441,6 +442,11 @@ const LectureSQL={
     libelle:script,icone:"script",ordre,visible:c=>c.objet.type==="table" || ["CREATE","SELECT","DROP"].includes(script),
     executer:c=>ouvrir(c,c.objet,{script})
   }));
+  // Index et déclencheurs de l’explorateur, tables système, colonnes.
+  const annexe=c=>!c.colonne && ["index","trigger"].includes(c.objet?.type);
+  const systeme=c=>!c.colonne && c.objet?.type==="systeme";
+  const scriptsAnnexe=["CREATE","DROP"].map((script,ordre)=>({libelle:script,icone:"script",ordre,
+    executer:c=>ouvrir(c,c.objet,{script})}));
   PSModules.enregistrer("requete",{
     barreOutils:[nouvelle,{...premieres,visible:c=>!!c.session}],
     menuContextuel:[
@@ -454,7 +460,16 @@ const LectureSQL={
       {groupe:30,ordre:10,visible:cible,libelle:t.scripts,icone:"script",sousMenu:scripts},
       {groupe:50,ordre:10,visible:cible,libelle:T.renommer,icone:"modifier",desactive:ecriture,executer:c=>modifierObjet(c,c.objet,"renommer")},
       {groupe:50,ordre:20,visible:cible,libelle:t.supprimer,icone:"supprimer",desactive:ecriture,executer:c=>modifierObjet(c,c.objet,"supprimer")},
-      {groupe:60,ordre:10,visible:cible,libelle:T.actualiser,icone:"actualiser",executer:c=>c.actualiserSchema()}],
+      {groupe:60,ordre:10,visible:cible,libelle:T.actualiser,icone:"actualiser",executer:c=>c.actualiserSchema()},
+      {...premieres,premieresLignes:false,groupe:10,ordre:10,visible:systeme,libelle:t.deuxCents,executer:c=>ouvrir(c,c.objet,{limite:200})},
+      {...premieres,groupe:10,ordre:20,visible:systeme},
+      {...premieres,premieresLignes:false,groupe:10,ordre:30,visible:systeme,libelle:t.toutes,executer:c=>ouvrir(c,c.objet,{limite:null})},
+      {groupe:10,ordre:40,visible:systeme,libelle:t.compter,icone:"grille",executer:c=>ouvrir(c,c.objet,{compter:true})},
+      {groupe:30,ordre:10,visible:annexe,libelle:t.scripts,icone:"script",sousMenu:scriptsAnnexe},
+      {groupe:50,ordre:20,visible:annexe,libelle:t.supprimer,icone:"supprimer",desactive:ecriture,executer:c=>modifierObjet(c,c.objet,"supprimer")},
+      {groupe:60,ordre:10,visible:c=>annexe(c) || systeme(c),libelle:T.actualiser,icone:"actualiser",executer:c=>c.actualiserSchema()},
+      {groupe:10,ordre:10,visible:c=>!!c.colonne,libelle:t.copierNom,icone:"copier",
+        executer:c=>navigator.clipboard.writeText(c.colonne.nom)}],
     onglets:{sql:{titre:t.titre,icone:"requete",rendre,etat,clavier,avantFermeture,
       renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },liberer:d=>appel(d,"fermer"),depart}}
   });

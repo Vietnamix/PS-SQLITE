@@ -182,7 +182,7 @@ try {
             if ($arrete) { $s.Dispose(); Write-PsSqliteErreur 503 "Serveur en cours d’arrêt."; return }
             Send-PsSqlite 200 ([PsSqlite.Json]::Texte($s.Info()))
         }
-        { $_ -in 'GET /api/schema','POST /api/fermer','POST /api/executer','POST /api/interrompre' } {
+        { $_ -in 'GET /api/schema','GET /api/schema/complements','GET /api/schema/objet','POST /api/fermer','POST /api/executer','POST /api/interrompre' } {
             $id = if ($methode -eq 'GET') { $r.QueryString['id'] } else { $corps.id }
             $s = $null
             if (!$id -or !$sessions.TryGetValue([string]$id,[ref]$s)) {
@@ -195,6 +195,20 @@ try {
                     Send-PsSqlite 200 '{}'
                 }
                 '/api/schema' { Send-PsSqlite 200 $s.Schema() }
+                '/api/schema/complements' { Send-PsSqlite 200 $s.SchemaComplements() }
+                '/api/schema/objet' {
+                    # Décodage UTF-8 explicite de l'URL brute : un nom accentué ne doit pas dépendre
+                    # de la page de codes de HttpListener.
+                    $nom = $r.QueryString['nom']
+                    $brute = [string]$r.Url.Query
+                    if ($brute) {
+                        foreach ($paire in $brute.TrimStart('?').Split('&')) {
+                            $kv = $paire.Split([char[]]'=',2)
+                            if ($kv.Count -eq 2 -and $kv[0] -eq 'nom') { $nom = [Uri]::UnescapeDataString($kv[1]) }
+                        }
+                    }
+                    Send-PsSqlite 200 $s.DetailObjet([string]$nom)
+                }
                 '/api/interrompre' { Send-PsSqlite 200 ([PsSqlite.Json]::Texte(@{interrompu=$s.Interrompre()})) }
                 '/api/executer' {
                     $plafond = 1000

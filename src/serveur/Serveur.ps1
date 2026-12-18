@@ -144,6 +144,21 @@ function Write-PsSqliteConsole([string]$Message,[switch]$Avertissement) {
     else { Write-Host $Message }
 }
 
+function Write-PsSqliteBanniere([string]$Sqlite) {
+    $p = [PsSqlite.Produit]
+    $lignes = @(
+        "$($p::Nom) · $($p::Description)"
+        "Application web locale · v$($p::Version) du $($p::Date)"
+        "SQLite $Sqlite (winsqlite3.dll de Windows)"
+        "$($p::Auteur) · $($p::Societe)"
+    )
+    $largeur = ($lignes | Measure-Object -Property Length -Maximum).Maximum + 4
+    $bord = '  +' + ('-' * $largeur) + '+'
+    Write-PsSqliteConsole $bord
+    foreach ($l in $lignes) { Write-PsSqliteConsole ('  |  ' + $l.PadRight($largeur - 2) + '|') }
+    Write-PsSqliteConsole $bord
+}
+
 function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
     $dossier = (Get-Location).ProviderPath
     if (![Net.HttpListener]::IsSupported) { throw "HttpListener est indisponible dans cet environnement." }
@@ -171,6 +186,7 @@ function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
         }
         $lien = "$($url)?jeton=$($etat.Jeton)"
         $etat.Cycle.Presence()
+        Write-PsSqliteBanniere ($etat.Capacites | ConvertFrom-Json).sqlite
         Write-PsSqliteConsole "PS-SQLITE | Ctrl+C pour arrêter | $lien"
         if (!$NoBrowser) {
             try { Start-Process -FilePath $lien } catch { Write-PsSqliteConsole -Avertissement "Ouvrez le lien dans votre navigateur." }

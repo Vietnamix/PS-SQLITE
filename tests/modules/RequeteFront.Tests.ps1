@@ -86,12 +86,20 @@ const objet={nom:'v"ue',type:"view",nombre:1,cles:[],colonnes:[{nom:'n"om'},{nom
 const table={...objet,nom:'t"é',type:"table"};
 let catalogue=[objet];
 const definitionVue='CREATE VIEW "v""ue" AS\nSELECT 1';
-const appels=[];
+const appels=[], appelsExplorateur=[];
 let numero=0,attendre,transaction=false;
 global.fetch=async (url,opt)=>{
   const p=opt?JSON.parse(opt.body):{};
-  appels.push({url,...p});
   const ok=r=>({ok:true,json:async()=>r});
+  // Lectures de l'explorateur J6 : notées à part pour garder les positions dans appels.
+  if(url.startsWith("/api/schema/complements?") || url.startsWith("/api/schema/objet?")){
+    appelsExplorateur.push(url);
+    if(url==="/api/schema/complements?id=base")return ok({systeme:[],virtuelles:[],index:[],declencheurs:[]});
+    const o=catalogue.find(x=>x.nom===decodeURIComponent(url.slice(url.indexOf("&nom=")+5)));
+    return ok({nom:o.nom,type:o.type,cles:{primaire:[],etrangeres:[]},contraintes:[],index:[],declencheurs:[],
+      colonnes:o.colonnes.map(c=>({nom:c.nom,type:null,nonNul:false,defaut:null,primaire:0,generee:null,autoincrement:false}))});
+  }
+  appels.push({url,...p});
   if(url==="/api/capacites")return ok({sqlite:"3.43",dossier:"D:\\",compile_options:[],function_list:[],module_list:[]});
   if(url==="/api/sessions")return ok([base]);
   if(url==="/api/ouvrir")return ok(base);
@@ -173,7 +181,8 @@ const menu=async (element,texte)=>{
   assert.equal(EditeurSQL.jetons('"SELECT"')[0].classe,"identifiant");
   assert.equal(creerEditeur("SQL").rendre(true).props.children[1].props.children[1].props.readOnly,true);
   const premier="Sélectionner les 1 000 premières lignes";
-  await menu(root.querySelector(".arbre").querySelectorAll("button")[1],premier);
+  // Depuis J6, les dossiers de l'arbre sont aussi des boutons : viser la vue par son nom.
+  await menu(root.querySelector(".arbre").querySelectorAll(".noeud-ligne").find(el=>el.querySelector(".noeud-nom").textContent===objet.nom),premier);
   assert.equal(appels.at(-1).sql,'SELECT "n""om", "taille"\nFROM "main"."v""ue"\nLIMIT 1000;');
   assert.equal(appels.at(-1).onglet,"q1");
   assert.equal(appels.at(-1).flux,true);
@@ -340,7 +349,9 @@ const menu=async (element,texte)=>{
   await touche("Escape",false);
   assert.equal(document.activeElement,noeud(objet.nom));
   noeud(table.nom).click();await tour();
-  assert.deepEqual(libelles(contexte(noeud("taille"))),[suite.at(-1)]);
+  assert.ok(appelsExplorateur.includes("/api/schema/objet?id=base&nom="+encodeURIComponent(table.nom)));
+  // J6 ajoute « Copier le nom » au menu d'une colonne.
+  assert.deepEqual(libelles(contexte(noeud("taille"))),["Copier le nom",suite.at(-1)]);
   await touche("Escape",false);
   const principal=contexte(noeud(table.nom));
   assert.deepEqual(libelles(principal),menuTable);
@@ -400,10 +411,12 @@ const menu=async (element,texte)=>{
   assert.equal(appels.at(-1).accord,undefined);
   assert.match(onglets().at(-1).textContent,/\*/);
   accord=true;
+  const complements=()=>appelsExplorateur.filter(u=>u==="/api/schema/complements?id=base").length, avantEnregistrement=complements();
   await touche("s");
   assert.equal(appels.at(-2).accord,"oui");
   assert.equal(appels.at(-2).argument,vueZone.value);
   assert.equal(appels.at(-1).url,"/api/schema?id=base");
+  assert.equal(complements(),avantEnregistrement+1);
   assert.doesNotMatch(onglets().at(-1).textContent,/\*/);
   base.lectureSeule=true;
   const grise=contexte(noeud(table.nom));

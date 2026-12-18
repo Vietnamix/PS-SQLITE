@@ -34,5 +34,9 @@ const T = {
   charger: "Lecture en cours…", arreter: "Interrompre", erreur: "Échec de la requête",
   redimensionner: "Redimensionner", nul: "NULL", octets: "octets", aucunFichier: "Aucune base dans ce dossier.",
   taille: "Nombre de lignes", colonnes: "Colonnes", objet: "Objet", type: "Type", table: "Table", view: "Vue",
-  connecte: "Connecté", annuler: "Fermer le message", version: "Version", retour: "Retour à l’accueil"
+  connecte: "Connecté", annuler: "Fermer le message", version: "Version", retour: "Retour à l’accueil",
+  virtuelles: "Tables virtuelles", systeme: "Tables système", auxiliaires: "Tables auxiliaires",
+  index: "Index", trigger: "Déclencheur", declencheurs: "Déclencheurs", cles: "Clés", contraintes: "Contraintes",
+  filtrer: "Filtrer les objets", chargement: "Chargement…", generee: "générée", partiel: "partiel",
+  automatique: "automatique", deplier: "Déplier ou replier"
 };

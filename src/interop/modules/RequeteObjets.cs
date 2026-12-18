@@ -51,9 +51,13 @@ public sealed partial class Connexion {
 
     internal string ObjetRequete(string action,string type,string nom,string argument,string accord) {
         bool table = type == "table";
-        if ((!table && type != "view") || String.IsNullOrEmpty(nom) || nom.Contains("\0") ||
+        // Index et déclencheurs de l'explorateur : script CREATE ou DROP et suppression seulement.
+        bool annexe = type == "index" || type == "trigger";
+        if ((!table && type != "view" && !annexe) || String.IsNullOrEmpty(nom) || nom.Contains("\0") ||
             nom.StartsWith("sqlite_",StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Table ou vue utilisateur attendue.");
+            throw new ArgumentException("Table, vue, index ou déclencheur utilisateur attendu.");
+        if (annexe && action != "script" && action != "supprimer")
+            throw new ArgumentException("Opération indisponible pour cet objet.");
         bool lecture = action == "script" || action == "definition" || action == "tester";
         if (!lecture && LectureSeule) throw new InvalidOperationException("Base en lecture seule.");
         if (TransactionOuverte) throw new InvalidOperationException("Terminez la transaction de la base.");
@@ -71,7 +75,13 @@ public sealed partial class Connexion {
             if (lecture) {
                 string sql;
                 int debut = 0;
-                if (action == "script") sql = ScriptObjet(objets,objet,argument);
+                if (annexe) {
+                    if (action != "script" || (argument != "CREATE" && argument != "DROP"))
+                        throw new ArgumentException("Script indisponible pour cet objet.");
+                    sql = argument == "CREATE" ? (string)objet[3]+";" :
+                        (type == "index" ? "DROP INDEX " : "DROP TRIGGER ")+"\"main\"."+Identifiant(nom)+";";
+                }
+                else if (action == "script") sql = ScriptObjet(objets,objet,argument);
                 else if (table) throw new ArgumentException("Vue attendue.");
                 else if (action == "definition") sql = RenommerDeclaration((string)objet[3],nom,false);
                 else {
@@ -87,11 +97,12 @@ public sealed partial class Connexion {
             object lignes = null;
             if (action == "supprimer") {
                 if (table) lignes = Lire("SELECT count(*) FROM "+cible)[0][0];
-                commande = (table ? "DROP TABLE " : "DROP VIEW ")+cible;
+                commande = (table ? "DROP TABLE " : type == "view" ? "DROP VIEW " :
+                            type == "index" ? "DROP INDEX " : "DROP TRIGGER ")+cible;
             } else if (table && action == "renommer" && !String.IsNullOrWhiteSpace(argument) && !argument.Contains("\0")) {
                 commande = "ALTER TABLE "+cible+" RENAME TO "+Identifiant(argument);
             } else throw new ArgumentException("Opération ou nom invalide.");
-            var dependances = DependancesObjet(objets,nom,table);
+            var dependances = annexe ? new List<string>() : DependancesObjet(objets,nom,table);
             long version = (long)Lire("PRAGMA main.schema_version")[0][0];
             string question = ConfirmerObjet(accord,action,type,nom,argument,version,lignes,dependances);
             if (question != null) {

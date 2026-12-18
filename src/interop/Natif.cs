@@ -94,6 +94,16 @@ internal static class N {
         }
         return sqlite3_get_autocommit(db) != 0 ? 0 : -1;
     }
+    // Fonctions réduites par une DLL plus ancienne que celle de développement (3.43).
+    public static string[] Limitations() {
+        var l = new System.Collections.Generic.List<string>();
+        if (Version < 3034000 || sansEtat) l.Add("Mode de transaction (lecture ou écriture) inconnu, avant 3.34");
+        if (Version < 3035000) l.Add("Grille éditable en lecture seule, RETURNING arrive en 3.35");
+        if (Version < 3037000) l.Add("Tables STRICT indisponibles, avant 3.37");
+        if (Version < 3038000 || sansPosition) l.Add("Position des erreurs inconnue, avant 3.38");
+        if (Version < 3039000) l.Add("Jointures RIGHT et FULL refusées par le moteur, avant 3.39");
+        return l.ToArray();
+    }
     public static bool PositionDisponible { get { return Version >= 3038000 && !sansPosition; } }
     // -1 si la position de l'erreur est inconnue.
     public static int PositionErreur(IntPtr db) {

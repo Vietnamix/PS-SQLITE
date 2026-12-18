@@ -9,7 +9,7 @@ PSModules.definirTextes("requete",{
   vue:"Enregistrer comme vue…",nomVue:"Nom de la vue",
   lectureSeule:"Base ouverte en lecture seule",
   deuxCents:"Sélectionner les 200 premières lignes",toutes:"Sélectionner toutes les lignes",
-  compter:"Compter les lignes",scripts:"Générer un script",modifierVue:"Modifier la vue…",
+  compter:"Compter les lignes",scripts:"Générer un script",modifierVue:"Modifier la vue…",copierNom:"Copier le nom",
   enregistrerVue:"Enregistrer la vue",tester:"Tester le SELECT",aideVue:"F5 pour tester le SELECT · Ctrl+S pour enregistrer la vue",
   supprimer:"Supprimer…",supprimerObjet:"Supprimer",renommerObjet:"Renommer",en:"en",nomObjet:"Nouveau nom",
   perte:"Les données, index et déclencheurs attachés seront supprimés. Les actions des clés étrangères peuvent aussi modifier les tables liées.",

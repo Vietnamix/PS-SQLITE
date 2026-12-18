@@ -54,14 +54,16 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/creer` | `{"chemin":"nouvelle.sqlite"}` | Session ouverte sur une base vide. Un fichier existant est préservé et provoque une erreur |
 | `POST /api/fermer` | `{"id":"…"}` | `{}` après interruption et fermeture |
 | `GET /api/schema?id=…` | Identifiant de session | Tableau des tables et vues de `main` |
+| `GET /api/schema/complements?id=…` | Identifiant de session | Objet `{systeme, virtuelles, index, declencheurs}` pour l'explorateur : tables système avec leur nombre de lignes, tables virtuelles avec module et tables auxiliaires, index explicites (table, `unique`, `partiel`), déclencheurs (table, `moment`, `evenement`) |
+| `GET /api/schema/objet?id=…&nom=…` | Session et nom d'une table ou d'une vue, encodés en UTF-8 dans l'URL | Détail lu à l'ouverture du nœud : `colonnes` (type, `nonNul`, `defaut`, `primaire`, `generee`, `autoincrement`), `cles` (`primaire`, `etrangeres` avec `surMaj` et `surSuppr`), `contraintes` (UNIQUE, CHECK lues dans le CREATE), `index` (colonnes, DESC, COLLATE, expression, `automatique`), `declencheurs`. 400 si l'objet n'existe pas |
 | `POST /api/executer` | `id`, `sql`, éventuellement `noms`, `valeurs`, `plafond` | Jeux de lignes et bilan du lot |
 | `POST /api/interrompre` | `{"id":"…"}` | `{"interrompu":true}` si un travail était en cours, sinon `false` dans le même objet |
 | `POST /api/televerser?id=…` | Session dans la requête d’URL, octets dans le corps | Identifiant du téléversement et taille en octets |
-| `GET /api/modules/a-propos` | Aucune | Objet `{produit, sqlite}` du module témoin |
+| `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités
 
-`sqlite` et `version` donnent la version textuelle et le numéro entier SQLite. `powershell`, `lectureSeule` et `dossier` décrivent le serveur. `compile_options`, `function_list` et `module_list` sont des listes triées de noms distincts relevés au lancement. Un PRAGMA inconnu peut produire une liste vide. `positionErreur` indique si la DLL expose `sqlite3_error_offset`.
+`sqlite` et `version` donnent la version textuelle et le numéro entier SQLite. `produitVersion` donne la version de PS-SQLITE (`Produit.cs`). `powershell`, `lectureSeule` et `dossier` décrivent le serveur. `compile_options`, `function_list` et `module_list` sont des listes triées de noms distincts relevés au lancement. Un PRAGMA inconnu peut produire une liste vide. `positionErreur` indique si la DLL expose `sqlite3_error_offset`.
 
 ### Chemins et sessions
 

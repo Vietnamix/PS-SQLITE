@@ -73,9 +73,93 @@ $cs = foreach ($d in "$src\interop","$src\interop\modules") {
 
 $requeteSource = [IO.File]::ReadAllText("$src\serveur\Requete.ps1")
 $null = [scriptblock]::Create($requeteSource)
+
+# En-tête et aide Get-Help : identité dans Produit.cs, textes dans src\aide\Aide.psd1.
+$texteProduit = [IO.File]::ReadAllText("$src\interop\Produit.cs")
+$produit = @{}
+foreach ($m in [regex]::Matches($texteProduit,'const string (\w+) = "([^"]*)";')) { $produit[$m.Groups[1].Value] = $m.Groups[2].Value }
+foreach ($cle in 'Nom','Version','Date','Description','Auteur','Courriel','Societe') {
+    if (!$produit[$cle]) { throw "Constante $cle manquante dans src\interop\Produit.cs." }
+}
+$composants = foreach ($m in [regex]::Matches($texteProduit,'new\[\] \{"([^"]+)", "([^"]+)", "([^"]+)"\}')) {
+    "$($m.Groups[1].Value) $($m.Groups[2].Value) ($($m.Groups[3].Value))"
+}
+$aide = Import-PowerShellDataFile "$src\aide\Aide.psd1"
+$nomsParametres = foreach ($d in $declarations) { if ($d -match '\$([A-Za-z][A-Za-z0-9]*)') { $Matches[1] } }
+# Description : Aide.psd1, sinon l'aide .PARAMETER du module CLI qui déclare le paramètre.
+$descriptions = @{}
+foreach ($nom in $nomsParametres) { if ($aide.Parametres.ContainsKey($nom)) { $descriptions[$nom] = $aide.Parametres[$nom] } }
+foreach ($mode in $modes.Keys) {
+    $aideModule = [scriptblock]::Create($modes[$mode].Texte).Ast.GetHelpContent()
+    if (!$aideModule) { continue }
+    foreach ($nom in $nomsParametres) {
+        $texte = $aideModule.Parameters[$nom.ToUpperInvariant()]
+        if (!$descriptions.ContainsKey($nom) -and $texte) { $descriptions[$nom] = $texte.Trim() }
+    }
+}
+foreach ($nom in $nomsParametres) {
+    if (!$descriptions.ContainsKey($nom)) {
+        Write-Warning "Paramètre -$nom sans description : ajoutez-la dans src\aide\Aide.psd1 ou dans l'aide de son module."
+        $descriptions[$nom] = 'Paramètre de module, sans description.'
+    }
+}
+foreach ($nom in $aide.Parametres.Keys) {
+    if ($nom -notin $nomsParametres) { Write-Warning "Paramètre -$nom décrit dans src\aide\Aide.psd1 mais absent du script." }
+}
+$cadre = '# ' + ('=' * 62)
+$trait = '# ' + ('-' * 62)
+$entete = @(
+    $cadre
+    '#  ____  ____    ____   ___  _     ___ _____ _____'
+    '# |  _ \/ ___|  / ___| / _ \| |   |_ _|_   _| ____|'
+    '# | |_) \___ \  \___ \| | | | |    | |  | | |  _|'
+    '# |  __/ ___) |  ___) | |_| | |___ | |  | | | |___'
+    '# |_|   |____/  |____/ \__\_\_____|___| |_| |_____|'
+    '#'
+    $cadre
+    '#  Script      : ' + $aide.Titre
+    '#  Description : ' + $produit.Description
+    '#  Version     : ' + $produit.Version
+    '#  Date        : ' + $produit.Date
+    '#  Auteur      : ' + $produit.Auteur + ' (' + $produit.Courriel + ')'
+    '#  Société     : ' + $produit.Societe
+    $trait
+    '#  Compatibilité : ' + $aide.Compatibilite
+    '#  Moteur        : ' + $aide.Moteur
+    '#  Dépendances   : aucune à installer'
+    '#                  embarqués : ' + ($composants -join ', ')
+    $trait
+    foreach ($n in $aide.Nouveautes) {
+        '#  NOUVEAUTÉS v' + $n.Version + ' :'
+        foreach ($l in $n.Lignes) { '#    ' + $l }
+    }
+    $trait
+    '#  Historique :'
+    foreach ($l in $aide.Historique) { '#    ' + $l }
+    $trait
+    '#  Fichier produit par build\Assembler.ps1 : modifier les sources dans src\.'
+    '#  Aide complète : Get-Help .\PS-SQLITE.ps1 -Full'
+    $cadre
+    ''
+    '<#'
+    '.SYNOPSIS'
+    $aide.Synopsis
+    ''
+    '.DESCRIPTION'
+    $aide.Description
+    foreach ($nom in $nomsParametres) { ''; '.PARAMETER ' + $nom; $descriptions[$nom] }
+    foreach ($e in $aide.Exemples) { ''; '.EXAMPLE'; $e.Commande; ''; $e.Texte }
+    ''
+    '.NOTES'
+    $produit.Nom + ' v' + $produit.Version + ' du ' + $produit.Date
+    $produit.Auteur + ' (' + $produit.Courriel + '), ' + $produit.Societe
+    '#>'
+)
+if ($entete -match '#>' | Select-Object -SkipLast 1) { throw "Texte d'aide contenant #>." }
+
 $script = @(
     '#requires -Version 5.1'
-    '# PS-SQLITE | Fichier produit par build\Assembler.ps1'
+    $entete
     ('param('+($declarations -join ",`n    ")+')')
     '$ErrorActionPreference = "Stop"'
     'if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { throw "La compilation de PS-SQLITE nécessite le mode FullLanguage." }'

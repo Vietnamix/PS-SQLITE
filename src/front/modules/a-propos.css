@@ -1,1 +1,14 @@
-.corps-a-propos { margin:var(--e-4); padding:var(--e-4); align-self:flex-start; }
+.corps-a-propos { margin:var(--e-4); padding:var(--e-5); align-self:flex-start; max-width:760px; display:grid; gap:var(--e-4); overflow:auto; }
+.ap-entete { display:grid; gap:var(--e-2); padding-bottom:var(--e-3); border-bottom:1px solid var(--bord); }
+.ap-titre { display:flex; align-items:center; gap:var(--e-2); }
+.ap-titre h2 { margin:0; font-size:var(--t-20, 20px); letter-spacing:.02em; }
+.ap-tiret { color:var(--accent); }
+.ap-description { margin:0; font-size:var(--t-14); }
+.ap-entete .texte-2 { margin:0; }
+.ap-section h3 { margin:0 0 var(--e-2); font-size:var(--t-12); text-transform:uppercase; letter-spacing:.04em; color:var(--texte-3); }
+.ap-section dl { margin:0; display:grid; gap:var(--e-1); }
+.ap-ligne { display:grid; grid-template-columns:200px minmax(0,1fr); gap:var(--e-3); }
+.ap-ligne dt { color:var(--texte-2); }
+.ap-ligne dd { margin:0; overflow-wrap:anywhere; }
+.ap-limites { margin:0; padding-left:1.2em; }
+.ap-pied { padding-top:var(--e-3); border-top:1px solid var(--bord); color:var(--texte-3); font-size:var(--t-11); }

@@ -10,6 +10,7 @@ public sealed partial class Connexion {
             var cap = new Hashtable {
                 {"sqlite",N.VersionAffichee},
                 {"version",N.Version},
+                {"produitVersion",Produit.Version},
                 {"powershell",powershell},{"lectureSeule",lectureSeule},{"dossier",dossier}
             };
             N.PositionErreur(c.db);

@@ -27,6 +27,12 @@ $dev = & .\build\Assembler.ps1 -Developpement
 & $dev -Base .\essais\ventes-essai.sqlite -Port 8783 -DossierTemporaire .\.travail\j1
 ```
 
+## Version, en-tête et aide Get-Help
+
+`src/interop/Produit.cs` est la source unique du nom, de la version, de la date, de l’auteur et des composants embarqués. L’assembleur en tire l’en-tête du script, la page « À propos », la bannière de console, le badge de version et la sortie de `-APropos`. Changez la version et la date à cet endroit seulement.
+
+Les textes de l’en-tête (nouveautés, historique) et de l’aide `Get-Help` (synopsis, description, paramètres, exemples) sont dans `src/aide/Aide.psd1`, enregistré en UTF-8 avec BOM. Un module de ligne de commande peut aussi décrire ses paramètres par un bloc d’aide `.PARAMETER` placé avant son `param(...)`. Un paramètre sans description dans l’un ou l’autre est signalé par un avertissement à l’assemblage, et `tests/Entete.Tests.ps1` échoue.
+
 Après une modification C#, ouvrez un hôte PowerShell neuf. Le C# est compilé une fois par processus au premier chargement. Les suites Pester sont découvertes récursivement sous `tests/`, y compris `tests/modules/*.Tests.ps1`. Une suite peut charger `tests/Contexte.ps1` pour appeler le gestionnaire HTTP en mémoire et travailler sur le fichier assemblé choisi par `-Script`. `-ExigerHTTP` impose le passage des vérifications d’écoute.
 
 ## Moteur C#

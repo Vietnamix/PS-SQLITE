@@ -67,6 +67,10 @@ Describe 'Accents dans les flux redirigés avec la page de codes par défaut' {
         $succes.Code | Should -Be 0
         $succes.Erreur | Should -BeNullOrEmpty
         $succes.Sortie.Contains('Ctrl+C pour arrêter') | Should -BeTrue -Because $succes.Sortie
+        $produit=[IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) 'src\interop\Produit.cs'))
+        $version=[regex]::Match($produit,'const string Version = "([^"]+)"').Groups[1].Value
+        $succes.Sortie.Contains("v$version du") | Should -BeTrue -Because $succes.Sortie
+        $succes.Sortie.Contains('Eric Guiffault') | Should -BeTrue -Because $succes.Sortie
         $succes.Sortie.Contains('PS-SQLITE est arrêté.') | Should -BeTrue -Because $succes.Sortie
     }
 }

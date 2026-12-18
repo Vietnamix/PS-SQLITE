@@ -20,6 +20,13 @@
 .j0 .noeud-nom, .tronque { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .j0 .noeud-nom { flex:0 1 auto; }
 .j0 .noeud-type { margin-left:auto; }
+/* Le nom reste lisible : c'est l'information secondaire qui se tronque en premier. */
+.j0 .arbre .noeud-nom { flex:0 0 auto; max-width:65%; }
+.j0 .arbre .noeud-info, .j0 .arbre .noeud-type { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; text-align:right; }
+.j0 .filtre-arbre { padding:var(--e-1) var(--e-2); border-bottom:1px solid var(--bord); }
+.j0 .filtre-arbre .saisie { width:100%; }
+.j0 .noeud.dossier > .noeud-ligne .noeud-info { margin-left:var(--e-1); }
+.j0 .noeud.estompe > .noeud-ligne { white-space:normal; height:auto; }
 .doc, .accueil, .parcours { display:flex; flex-direction:column; min-height:0; }
 .accueil { background:var(--fond-panneau); flex:auto; overflow:auto; }
 .accueil-entete { display:flex; align-items:center; gap:var(--e-4); padding:var(--e-4) var(--e-5); background:var(--fond-surface); border-bottom:1px solid var(--bord); }
