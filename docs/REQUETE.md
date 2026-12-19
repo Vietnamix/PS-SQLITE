@@ -59,6 +59,23 @@ L’indication près de F5 annonce la portée de l’exécution. Pendant le trai
 
 **Résultats** reçoit les lignes par lots et indique le total à la fin de chaque jeu. Laissez **Plafond par jeu** vide pour tout lire, ou indiquez une limite de 1 à 100 000 lignes. La grille ne dessine que les lignes visibles mais conserve les données reçues en mémoire. Utilisez une limite pour les volumes importants. **Arrêter** conserve les lots déjà affichés avec la mention « Lecture incomplète ». F5 pendant la lecture demande son arrêt avant de relancer. SQLite finalise chaque instruction même si vous laissez l’onglet ouvert. Une transaction explicite peut conserver des verrous jusqu’à sa validation ou son annulation. Le signal de plafond apparaît aussi lorsque le nombre de lignes est exactement égal à la limite. **Messages** donne un extrait numéroté de chaque instruction, les lignes affectées directement, la durée côté moteur et l’heure de fin. Un clic sur une erreur ramène au caractère signalé par SQLite ou au début de l’instruction si la position est inconnue. Les positions correspondent au texte exécuté. L’éditeur souligne aussi d’un trait ondulé rouge le mot fautif de la première erreur, jusqu’à la prochaine modification du texte. SQLite ne donne pas de position pour « no such table » ni « no such column » : l’éditeur retrouve alors le nom cité dans l’instruction et l’emplacement porte la mention « (déduit du nom cité) ».
 
+### Confirmation des instructions destructrices
+
+Avant d’exécuter, la fenêtre SQL repère dans ce qui va partir (texte entier, sélection ou instruction courante) :
+
+- `DELETE` ou `UPDATE` sans `WHERE` au niveau de l’instruction (un `WHERE` dans une sous-requête ne compte pas), y compris après `WITH` ;
+- `DROP TABLE`, `DROP VIEW`, `DROP INDEX`, `DROP TRIGGER` ;
+- `ALTER TABLE … DROP COLUMN` ;
+- `VACUUM`.
+
+Une fenêtre liste alors ces instructions avec leur ligne. **Ne pas exécuter** a le focus et Échap l’active : rien n’est envoyé au serveur. **Exécuter quand même** lance le lot tel quel. Aucune confirmation n’est demandée dans une transaction déjà ouverte (après `BEGIN`) si le lot ne contient ni `COMMIT` ni `END` : `ROLLBACK` reste possible. L’onglet ouvert par **Supprimer…** garde sa propre question et n’en pose pas une seconde.
+
+Le découpage suit la règle de `sqlite3_complete` : chaînes, noms cités et commentaires sont ignorés, et le corps d’un `CREATE TRIGGER` n’est pas pris pour des instructions séparées. `EXPLAIN` et `EXPLAIN QUERY PLAN` ne déclenchent rien. La case **Ne plus demander dans ce navigateur** désactive la confirmation ; elle se réactive dans ⚙, rubrique **Fenêtre SQL**. Ce réglage est propre au navigateur et à l’adresse locale du serveur.
+
+Le cahier des charges proposait de repérer les `DROP` par l’autorisateur de SQLite pendant la préparation. Ce repérage est fait ici par l’analyse des jetons de chaque instruction, avant tout envoi : préparer à l’avance les instructions d’un lot échoue dès que l’une dépend d’une précédente (une table créée puis supprimée dans le même lot). Les instructions portant sur plusieurs tables ne sont pas signalées.
+
+Après l’exécution d’un `CREATE`, d’un `DROP` ou d’un `ALTER`, l’explorateur est relu.
+
 ### Choisir et copier des résultats
 
 Dans une grille de résultats, un clic choisit une cellule ; Maj+clic ou un glisser étend le rectangle. Un clic sur un numéro de ligne choisit la ligne entière, sur un en-tête la colonne entière, sur le coin N° toute la grille ; Maj étend ces choix. Au clavier : flèches, Page précédente et Page suivante, Début et Fin (avec Ctrl : première ou dernière ligne), Maj pour étendre, Ctrl+A pour tout choisir.

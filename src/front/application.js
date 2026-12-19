@@ -818,7 +818,17 @@ function Onglets() {
         choix(T.tailleOnglets,"compact",T.normale,T.compacte),
         h("label",null,T.largeur,h("input",{class:"saisie",type:"number",min:120,max:420,value:preferences.largeur,
           onChange:e=>reglerOnglets("largeur",Math.min(420,Math.max(120,Math.round(Number(e.currentTarget.value)))))})),
-        choix(T.croix,"gauche",T.aDroite,T.aGauche))));
+        choix(T.croix,"gauche",T.aDroite,T.aGauche),
+        reglagesModules())));
+}
+// Réglages déclarés par les modules : cases à cocher regroupées sous le titre de leur groupe.
+function reglagesModules() {
+  const groupes=new Map();
+  for (const [,definition] of PSModules.modules())
+    for (const r of definition.reglages || []) groupes.set(r.groupe,[...(groupes.get(r.groupe)||[]),r]);
+  return [...groupes].map(([groupe,liste])=>[h("strong",{key:"g-"+groupe},groupe),
+    liste.map(r=>h("label",{key:r.libelle,class:"case"},
+      h("input",{type:"checkbox",checked:!!r.valeur(),onChange:e=>{ r.changer(e.currentTarget.checked); rendre(); }}),r.libelle))]);
 }
 
 function rendre() {

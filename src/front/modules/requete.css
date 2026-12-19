@@ -46,3 +46,10 @@
 .hist-actions { margin-left:auto; display:flex; gap:var(--e-1); flex:none; }
 .hist-actions .btn { height:22px; padding:0 var(--e-2); font-size:var(--t-12); }
 .hist-entree .sql-extrait { padding:var(--e-1) var(--e-2); max-height:9.5em; overflow:hidden; }
+/* Confirmation des instructions destructrices. */
+.req-destructions { width:min(680px, calc(100vw - 48px)); }
+.req-destructions p { margin:0; }
+.req-destructions-liste { margin:0; padding-left:var(--e-5); display:grid; gap:var(--e-2); }
+.req-destructions-liste li { display:grid; gap:2px; }
+.req-destructions-liste strong { color:var(--erreur); }
+.req-destructions-liste code { font:var(--t-12)/1.5 var(--police-code); color:var(--texte-2); overflow-wrap:anywhere; }

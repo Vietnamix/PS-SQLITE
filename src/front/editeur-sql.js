@@ -229,6 +229,79 @@ const EditeurSQL=(()=>{
   };
   const outils={expression,occurrences,remplacement,remplacerTout,plageLignes,commenter,commentees,indenter,positionLigne};
 
+  // ---------------------------------------------------------------- Instructions destructrices
+  // Découpe comme sqlite3_complete : un point-virgule hors chaîne et hors commentaire termine
+  // l'instruction, sauf dans un CREATE TRIGGER, que seul « END ; » termine.
+  function instructions(texte) {
+    const liste=[];
+    let jetonsInstruction=[];
+    const declencheur=j=>j[0]?.texte.toUpperCase()==="CREATE" &&
+      (j[1]?.texte.toUpperCase()==="TRIGGER" || (/^TEMP(ORARY)?$/i.test(j[1]?.texte||"") && j[2]?.texte.toUpperCase()==="TRIGGER"));
+    const clore=fin=>{
+      if (jetonsInstruction.length) liste.push({debut:jetonsInstruction[0].debut,fin,jetons:jetonsInstruction});
+      jetonsInstruction=[];
+    };
+    for (const j of decouper(texte)) {
+      if (j.texte===";" && !(declencheur(jetonsInstruction) && jetonsInstruction.at(-1)?.texte.toUpperCase()!=="END")) clore(j.fin);
+      else if (j.texte!==";" || jetonsInstruction.length) jetonsInstruction.push(j);
+    }
+    clore(jetonsInstruction.at(-1)?.fin);
+    return liste;
+  }
+  const verbes=new Set(["SELECT","INSERT","REPLACE","UPDATE","DELETE","VALUES"]);
+  // Motif de confirmation d'une instruction, ou null.
+  function risque(jetons) {
+    const u=jetons.map(j=>j.classe==="chaine" ? "" : j.texte.toUpperCase());
+    if (u[0]==="EXPLAIN") return null;
+    let k=0;
+    // Verbe principal d'un WITH : premier verbe hors des parenthèses des expressions de table.
+    if (u[0]==="WITH") {
+      for (let p=0,i=1;i<u.length;i++) {
+        if (u[i]==="(") p++;
+        else if (u[i]===")") p--;
+        else if (p===0 && verbes.has(u[i])) { k=i; break; }
+      }
+    }
+    const auNiveau=(mot,depuis)=>{
+      for (let p=0,i=depuis;i<u.length;i++) {
+        if (u[i]==="(") p++;
+        else if (u[i]===")") p--;
+        else if (p===0 && u[i]===mot) return true;
+      }
+      return false;
+    };
+    if (u[k]==="DELETE" || u[k]==="UPDATE") return auNiveau("WHERE",k+1) ? null : u[k]==="DELETE" ? "delete" : "update";
+    if (u[k]==="DROP") return "drop";
+    if (u[k]==="ALTER" && u[k+1]==="TABLE" && auNiveau("DROP",k+2)) return "colonne";
+    if (u[k]==="VACUUM") return "vacuum";
+    return null;
+  }
+  // Instructions à confirmer parmi celles qu'exécuterait F5 (texte ou sélection) ou Ctrl+Entrée
+  // (instruction sous le curseur, choisie comme le fait le serveur).
+  function destructives(texte,{debut=0,fin=debut,courante=false}={}) {
+    let source=texte,decalage=0,liste;
+    if (!courante && fin>debut) { source=texte.slice(debut,fin); decalage=debut; }
+    liste=instructions(source);
+    if (courante) {
+      const n=liste.length;
+      const i=liste.findIndex((s,k)=>{
+        const f=k===n-1 ? texte.length : s.fin;
+        return debut<f || (debut===f && (f===texte.length || /\s/.test(texte[f])));
+      });
+      liste=i<0 ? [] : [liste[i]];
+    }
+    const resultat=[];
+    for (const s of liste) {
+      const motif=risque(s.jetons);
+      if (!motif) continue;
+      const a=s.debut+decalage, z=s.fin+decalage;
+      resultat.push({debut:a,fin:z,motif,ligne:texte.slice(0,a).split("\n").length,
+        extrait:texte.slice(a,z).replace(/\s+/g," ").trim().slice(0,90)});
+    }
+    return {instructions:liste.length,liste:resultat,
+      validation:liste.some(s=>/^(COMMIT|END)$/i.test(s.jetons[0].texte))};
+  }
+
   // Pour les courts extraits, conserver la sélection native du texte affiché.
   function extrait(texte,premiere=1) {
     let etat="";
@@ -745,6 +818,6 @@ const EditeurSQL=(()=>{
       recherche:()=>({...recherche,occurrences:trouvees.length,courante})
     };
   }
-  return {creerEditeur,completer,jetons,extrait,proposer,outils};
+  return {creerEditeur,completer,jetons,extrait,proposer,outils,instructions,destructives};
 })();
 const creerEditeur=EditeurSQL.creerEditeur;

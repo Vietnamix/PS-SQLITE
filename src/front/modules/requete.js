@@ -92,6 +92,18 @@ const LectureSQL={
       return false;
     }
     if (d.drop && !commande && !window.confirm(t.executerDrop+" « "+d.drop.nom+" » ?")) return false;
+    // DELETE ou UPDATE sans WHERE, DROP, DROP COLUMN, VACUUM : confirmation, sauf dans une
+    // transaction déjà ouverte que le lot ne valide pas (ROLLBACK reste possible).
+    if (!commande && !d.drop && !essai && confirmationActive()) {
+      const analyse=EditeurSQL.destructives(d.editeur.texte(),courante ? {debut:position.debut,courante:true} : selection ? position : {});
+      if (analyse.liste.length && !(d.transaction && !analyse.validation)) {
+        d.operation=true;
+        let accord=false;
+        try { accord=await confirmerDestructions(d,analyse.liste); }
+        finally { d.operation=false; }
+        if (!accord) return false;
+      }
+    }
     let terminer;
     d.fin=new Promise(ok=>terminer=ok);
     d.arret=null;
@@ -139,6 +151,10 @@ const LectureSQL={
         d.contexte.signalerObjet(d.drop);
         try { await d.contexte.actualiserSchema(); }
         catch (e) { d.erreur=e.message; }
+      } else if (!commande && r.messages.some(m=>!m.incident && /^\s*(CREATE|DROP|ALTER)\b/i.test(m.texte||""))) {
+        // Un CREATE, DROP ou ALTER exécuté ici change l'explorateur : le relire.
+        try { await d.contexte.actualiserSchema(); }
+        catch (e) { d.erreur=e.message; }
       }
       return !echec;
     } catch (e) {
@@ -176,6 +192,60 @@ const LectureSQL={
     return true;
   }
 
+  // Réglage du navigateur, modifiable dans ⚙ : confirmer les instructions destructrices.
+  const cleConfirmation="psql.requete.confirmerDestructions";
+  function confirmationActive() {
+    try { return localStorage.getItem(cleConfirmation)!=="non"; } catch { return true; }
+  }
+  function reglerConfirmation(actif) {
+    try { if (actif) localStorage.removeItem(cleConfirmation); else localStorage.setItem(cleConfirmation,"non"); } catch {}
+  }
+  function confirmerDestructions(d,liste) {
+    return new Promise(resoudre=>{
+      const dialogue=document.createElement("dialog");
+      dialogue.className="modale req-destructions";
+      dialogue.setAttribute("aria-labelledby","req-destructions-titre");
+      const ajouter=(parent,balise,texte="",classe="")=>{
+        const element=document.createElement(balise);
+        element.textContent=texte;
+        if (classe) element.className=classe;
+        parent.append(element);
+        return element;
+      };
+      const entete=ajouter(dialogue,"div","","modale-entete");
+      ajouter(entete,"h2",t.destructionsTitre).id="req-destructions-titre";
+      const corps=ajouter(dialogue,"div","","modale-corps");
+      ajouter(corps,"p",t.destructionsIntro);
+      const ul=ajouter(corps,"ul","","req-destructions-liste");
+      for (const x of liste.slice(0,8)) {
+        const li=ajouter(ul,"li");
+        ajouter(li,"strong",t.ligneMajuscule+" "+x.ligne+" · "+t.motifs[x.motif]);
+        ajouter(li,"code",x.extrait);
+      }
+      if (liste.length>8) ajouter(corps,"p",t.destructionsAutres.replace("{n}",liste.length-8),"texte-2");
+      ajouter(corps,"p",t.destructionsAstuce,"texte-2");
+      const pied=ajouter(dialogue,"div","","modale-pied");
+      const option=ajouter(pied,"label","","gauche case");
+      const caseOption=document.createElement("input");
+      caseOption.type="checkbox";
+      option.prepend(caseOption);
+      ajouter(option,"span",t.nePlusDemander);
+      const finir=accord=>{
+        if (accord && caseOption.checked) reglerConfirmation(false);
+        dialogue.close();
+        dialogue.remove();
+        d.editeur.focus?.();
+        resoudre(accord);
+      };
+      dialogue.oncancel=e=>{ e.preventDefault(); finir(false); };
+      ajouter(pied,"button",t.executerQuandMeme,"btn btn-danger").onclick=()=>finir(true);
+      const refus=ajouter(pied,"button",t.nePasExecuter,"btn btn-principal");
+      refus.onclick=()=>finir(false);
+      document.body.append(dialogue);
+      dialogue.showModal();
+      refus.focus();
+    });
+  }
   function demander(d) {
     return new Promise(resoudre=>{
       const dialogue=document.createElement("dialog");
@@ -556,6 +626,7 @@ const LectureSQL={
       {groupe:60,ordre:10,visible:c=>annexe(c) || systeme(c),libelle:T.actualiser,icone:"actualiser",executer:c=>c.actualiserSchema()},
       {groupe:10,ordre:10,visible:c=>!!c.colonne,libelle:t.copierNom,icone:"copier",
         executer:c=>navigator.clipboard.writeText(c.colonne.nom)}],
+    reglages:[{groupe:t.titreReglages,libelle:t.reglageDestructions,valeur:confirmationActive,changer:reglerConfirmation}],
     onglets:{sql:{titre:t.titre,icone:"requete",rendre,etat,clavier,avantFermeture,
       renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },liberer:d=>appel(d,"fermer"),depart},
       historique:{titre:t.historique,icone:"historique",rendre:rendreHistorique,liberer:x=>{ historiques.delete(x.cle); }}}
