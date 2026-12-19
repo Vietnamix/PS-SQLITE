@@ -163,6 +163,10 @@ function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
     $dossier = (Get-Location).ProviderPath
     if (![Net.HttpListener]::IsSupported) { throw "HttpListener est indisponible dans cet environnement." }
     $chrono = [Diagnostics.Stopwatch]::StartNew()
+    # Historique des requêtes : profil local de l'utilisateur ; PSSQLITE_HISTORIQUE le déplace pour les essais.
+    [PsSqlite.Historique]::Fichier = if ($SansHistorique) { $null }
+        elseif ($env:PSSQLITE_HISTORIQUE) { $env:PSSQLITE_HISTORIQUE }
+        else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PS-SQLITE\historique.jsonl' }
     $etat = New-PsSqliteEtat $Port $LectureSeule $dossier $fichiers
     if ($MesurerDemarrage) { Write-PsSqliteConsole "Capacités et routes : $($chrono.ElapsedMilliseconds) ms" }
     $chrono.Restart()

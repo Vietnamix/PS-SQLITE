@@ -7,10 +7,13 @@ $avantTemp=$env:TEMP
 $avantTmp=$env:TMP
 $avantPort=$env:PSSQLITE_PORT_TEST
 $avantScript=$env:PSSQLITE_SCRIPT_TEST
+$avantHistorique=$env:PSSQLITE_HISTORIQUE
 try {
     if (!$Travail) { $Travail=Join-Path $racine '.travail' }
     $Travail=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)
     $env:TEMP=$env:TMP=[IO.Directory]::CreateDirectory($Travail).FullName
+    # Les serveurs lancés par les essais n'écrivent pas dans l'historique de l'utilisateur.
+    $env:PSSQLITE_HISTORIQUE=Join-Path $Travail 'historique-essais.jsonl'
     $env:PSSQLITE_PORT_TEST=$Port
     if ($Script) { $env:PSSQLITE_SCRIPT_TEST=(Resolve-Path -LiteralPath $Script).ProviderPath }
     if ($DeuxHotes) {
@@ -44,4 +47,5 @@ try {
     $env:TMP=$avantTmp
     $env:PSSQLITE_PORT_TEST=$avantPort
     $env:PSSQLITE_SCRIPT_TEST=$avantScript
+    $env:PSSQLITE_HISTORIQUE=$avantHistorique
 }

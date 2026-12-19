@@ -29,3 +29,20 @@
 .req-fermeture { max-width:calc(100vw - 24px); padding:0; color:var(--texte); }
 .req-fermeture::backdrop { background:var(--fond-voile); }
 .req-fermeture .modale-entete { overflow-wrap:anywhere; }
+.hist-fenetre { flex:auto; display:flex; flex-direction:column; min-height:0; min-width:0; }
+.hist-filtre { flex:1; min-width:180px; max-width:420px; }
+.req-outils .hist-toutes { margin-left:0; display:flex; align-items:center; gap:4px; }
+.hist-resume { margin:0; padding:var(--e-1) var(--e-3); font-size:var(--t-12); }
+.hist-fichier { color:var(--texte-3); }
+.hist-liste { flex:1; min-height:0; overflow:auto; padding:0 var(--e-3) var(--e-3); display:flex; flex-direction:column; gap:var(--e-2); }
+.hist-vide { margin:var(--e-3) 0; }
+.hist-entree { flex:none; border:1px solid var(--bord); border-radius:var(--r-2); background:var(--fond-surface); overflow:hidden; }
+.hist-entree:hover { border-color:var(--accent-bord); }
+.hist-entree.hist-erreur { border-left:3px solid var(--erreur-trait); }
+.hist-tete { display:flex; align-items:center; gap:var(--e-3); min-width:0; padding:2px var(--e-2); background:var(--fond-entete); font-size:var(--t-12); color:var(--texte-2); }
+.hist-date { flex:none; font-variant-numeric:tabular-nums; }
+.hist-base { max-width:240px; font-weight:var(--g-gras); color:var(--texte); }
+.hist-message { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--erreur); }
+.hist-actions { margin-left:auto; display:flex; gap:var(--e-1); flex:none; }
+.hist-actions .btn { height:22px; padding:0 var(--e-2); font-size:var(--t-12); }
+.hist-entree .sql-extrait { padding:var(--e-1) var(--e-2); max-height:9.5em; overflow:hidden; }

@@ -21,6 +21,15 @@
     Moteur = 'winsqlite3.dll de Windows ; fonctions réduites avant 3.39 (-APropos)'
 
     Nouveautes = @(
+        @{ Version = '0.7.0'; Lignes = @(
+            "AUTO1 : Autocomplétion dans l'éditeur SQL : tables après FROM ou JOIN,"
+            "        colonnes après « alias. », colonnes des tables de l'instruction,"
+            "        mots-clés et fonctions ; Ctrl+Espace, Entrée ou Tab, Échap."
+            "HIST1 : Historique des requêtes exécutées, conservé entre les sessions"
+            "        dans %LOCALAPPDATA%\PS-SQLITE\historique.jsonl (5 000 dernières) ;"
+            "        filtre, réouverture dans une nouvelle requête ; -SansHistorique."
+            "BANC1 : Banc de test des lectures sur 16 bases difficiles (outils\banc)."
+        ) }
         @{ Version = '0.6.0'; Lignes = @(
             "EXPL1 : Explorateur d'objets complet. Tables, vues, tables virtuelles et"
             "        leurs tables auxiliaires, tables système, index et déclencheurs ;"
@@ -47,6 +56,7 @@
         'v0.4.0  2026-12-17  Onglets, concepteur visuel, éditeur SQL, menus SSMS (J4)'
         'v0.5.0  2026-12-18  Compatibilité Windows 10, erreurs visibles (J5)'
         'v0.6.0  2026-12-18  Explorateur complet, en-tête et À propos (J6)'
+        'v0.7.0  2026-12-19  Autocomplétion, historique des requêtes, banc de test (J7)'
     )
 
     Parametres = @{
@@ -58,6 +68,7 @@
         DossierTemporaire = "Dossier des fichiers temporaires (téléversements, rejets d'import). Par défaut, le dossier temporaire de Windows."
         MesurerDemarrage = "Affiche la durée de chaque étape du démarrage."
         ArretInactivite = "Minutes sans page de l'application ouverte avant l'arrêt automatique (30 par défaut, 0 pour ne jamais s'arrêter)."
+        SansHistorique = "N'écrit pas l'historique des requêtes exécutées (par défaut %LOCALAPPDATA%\PS-SQLITE\historique.jsonl)."
         APropos = "Affiche la version de PS-SQLITE, celle de SQLite et les fonctions limitées par la DLL, puis s'arrête."
         FormatAPropos = "Texte (par défaut) ou Json, avec -APropos."
         ImportCsv = "Fichier CSV à importer dans la table -Table de -Base, sans interface. -ImportCsv '?' affiche l'aide détaillée de l'import."

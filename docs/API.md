@@ -59,6 +59,8 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/executer` | `id`, `sql`, éventuellement `noms`, `valeurs`, `plafond` | Jeux de lignes et bilan du lot |
 | `POST /api/interrompre` | `{"id":"…"}` | `{"interrompu":true}` si un travail était en cours, sinon `false` dans le même objet |
 | `POST /api/televerser?id=…` | Session dans la requête d’URL, octets dans le corps | Identifiant du téléversement et taille en octets |
+| `GET /api/modules/historique?n=…` | Nombre d’entrées de 1 à 5 000, 1 000 par défaut | `{actif, fichier, maximum, erreur?, entrees[{date, base, sql, tronque?, dureeMs, lignes, erreur?}]}`, la plus récente en tête. `actif` vaut `false` avec `-SansHistorique` |
+| `POST /api/modules/historique/vider` | `{}` | `{}` après suppression du fichier d’historique |
 | `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités

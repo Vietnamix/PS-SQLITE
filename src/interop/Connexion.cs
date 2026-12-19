@@ -21,6 +21,9 @@ public sealed partial class Connexion : IDisposable {
     readonly SqProgressCb progression;
     readonly SqAuthCb autoriser;
     volatile bool annule;
+    // Résumé de la dernière exécution de la fenêtre SQL, lu par l'historique sur le même thread.
+    internal string DernierSql, DerniereErreur;
+    internal long LignesLues;
     public readonly bool LectureSeule;
 
     public Connexion(string chemin, bool lectureSeule, bool creer) {
@@ -223,6 +226,7 @@ public sealed partial class Connexion : IDisposable {
                 b.Append(']');
             },avant,delegate(int fin) {
                 if (nombre >= 0) {
+                    LignesLues += nombre;
                     b.Append("],\"nombre\":").Append(nombre).Append(",\"plafondAtteint\":")
                         .Append(nombre == plafond ? "true}" : "false}");
                     nombre = -1;

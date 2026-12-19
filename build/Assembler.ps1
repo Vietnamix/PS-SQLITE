@@ -28,9 +28,9 @@ $declarations.AddRange([string[]]@(
     '[ValidateRange(1,65535)][int]$Port=8780','[string]$Base','[switch]$LectureSeule','[switch]$NoBrowser',
     '[ValidateRange(1,2147483647)][long]$TailleMaxTeleversement=67108864',
     '[string]$DossierTemporaire','[switch]$MesurerDemarrage',
-    '[ValidateRange(0,2147483647)][int]$ArretInactivite=30'
+    '[ValidateRange(0,2147483647)][int]$ArretInactivite=30','[switch]$SansHistorique'
 ))
-$nomsSocle = @('Port','Base','LectureSeule','NoBrowser','TailleMaxTeleversement','DossierTemporaire','MesurerDemarrage','ArretInactivite')
+$nomsSocle = @('Port','Base','LectureSeule','NoBrowser','TailleMaxTeleversement','DossierTemporaire','MesurerDemarrage','ArretInactivite','SansHistorique')
 $modes = [ordered]@{}
 $options = [ordered]@{}
 foreach ($f in (Get-PsSqliteModules "$src\serveur\cli" 'ps1')) {

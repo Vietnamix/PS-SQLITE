@@ -5,6 +5,8 @@ function Start-PsSqliteEssai {
           [string]$Script="$PSScriptRoot\..\dist\PS-SQLITE.ps1",
           [string]$DossierTemporaire,[switch]$MesurerDemarrage)
     $chrono=[Diagnostics.Stopwatch]::StartNew()
+    # Les essais n'écrivent pas dans l'historique des requêtes de l'utilisateur.
+    if (!$env:PSSQLITE_HISTORIQUE) { $env:PSSQLITE_HISTORIQUE=Join-Path ([IO.Path]::GetTempPath()) 'ps-sqlite-historique-essais.jsonl' }
     $ps=[PowerShell]::Create()
     $fin=$null
     $mesures=[Collections.Generic.List[string]]::new()

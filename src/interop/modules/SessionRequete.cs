@@ -59,13 +59,28 @@ public sealed partial class Session {
     }
 
     public Task<string> LancerRequete(string sql, int debut, int fin, bool courante, int plafond) {
-        return Planifier(c => c.ExecuterRequete(sql,debut,fin,courante,plafond));
+        return Planifier(c => Noter(c,() => c.ExecuterRequete(sql,debut,fin,courante,plafond)));
     }
 
     // Le thread SQLite peut finaliser indépendamment des dernières écritures HTTP.
     // La file bornée évite d’accumuler les données d’un navigateur lent.
     public void DiffuserRequete(string sql, int debut, int fin, bool courante, int plafond, Stream sortie) {
-        DiffuserLots((c,envoyer) => c.ExecuterRequete(sql,debut,fin,courante,plafond,envoyer),sortie);
+        DiffuserLots((c,envoyer) => Noter(c,() => c.ExecuterRequete(sql,debut,fin,courante,plafond,envoyer)),sortie);
+    }
+
+    // Note l'instruction exécutée dans l'historique, y compris après une erreur ou une interruption.
+    string Noter(Connexion c, Func<string> executer) {
+        var chrono = System.Diagnostics.Stopwatch.StartNew();
+        c.DernierSql = null;
+        c.DerniereErreur = null;
+        c.LignesLues = 0;
+        string erreur = null;
+        try { return executer(); }
+        catch (Exception e) { erreur = e.Message; throw; }
+        finally {
+            if (c.DernierSql != null)
+                Historique.Noter(Chemin,c.DernierSql,chrono.ElapsedMilliseconds,c.LignesLues,c.DerniereErreur ?? erreur);
+        }
     }
 
     void DiffuserLots(Func<Connexion,Action<string>,string> lire, Stream sortie, Guid? jeton = null) {

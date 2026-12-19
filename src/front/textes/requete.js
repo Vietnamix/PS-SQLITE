@@ -32,5 +32,12 @@ PSModules.definirTextes("requete",{
   decision:"Valider ou annuler la transaction avant de fermer ?",
   travail:"Une exécution est en cours. Arrêtez-la ou attendez sa fin avant de fermer.",
   echec:"La transaction est toujours ouverte. Consultez les messages de l’onglet.",
-  disposition:"F5 ou Ctrl+E pour la sélection ou le texte entier · Ctrl+Entrée pour l’instruction courante"
+  disposition:"F5 ou Ctrl+E pour la sélection ou le texte entier · Ctrl+Entrée pour l’instruction courante",
+  historique:"Historique", filtrerHistorique:"Filtrer le texte SQL", toutesBases:"Toutes les bases",
+  vider:"Vider l’historique", viderConfirmer:"Vider l’historique des requêtes ? Toutes les entrées seront supprimées.",
+  rouvrir:"Ouvrir", rouvrirAide:"Ouvrir dans une nouvelle requête (double-clic)", copier:"Copier",
+  aucunHistorique:"Aucune requête dans l’historique pour cette sélection.",
+  historiqueInactif:"Historique désactivé : le serveur a été lancé avec -SansHistorique.",
+  historiqueEchec:"L’historique n’a pas pu être écrit :", requetes:"requêtes", requeteUne:"requête",
+  premieres:"{n} premières affichées", lignesLues:"lignes", ligneLue:"ligne", tronque:"texte tronqué à 100 000 caractères"
 });

@@ -8,8 +8,8 @@ using System.IO;
 // l'en-tête du script, la page « À propos », la console et la barre de l'application.
 public static class Produit {
     public const string Nom = "PS-SQLITE";
-    public const string Version = "0.6.0";
-    public const string Date = "2026-12-18";
+    public const string Version = "0.7.0";
+    public const string Date = "2026-12-19";
     public const string Description = "Équivalent de SSMS pour la SQLite intégrée à Windows";
     public const string Auteur = "Eric Guiffault";
     public const string Courriel = "eric@guiffault.com";

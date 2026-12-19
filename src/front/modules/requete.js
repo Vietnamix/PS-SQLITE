@@ -150,6 +150,8 @@ const LectureSQL={
       d.occupe=false;
       d.actualiser();
       terminer();
+      // Le serveur vient de noter l'exécution : relire les historiques ouverts.
+      if (historiques.size) rafraichirHistoriques();
     }
   }
   const duree=d=>(d.ecoule/1000).toFixed(1).replace(".",",")+" "+t.seconde;
@@ -392,7 +394,7 @@ const LectureSQL={
         h("div",{class:"req-sortie"},d.bilan ? resultats(d) : h("div",{class:"req-aide"},d.vue?t.aideVue:t.disposition))));
   }
 
-  async function ouvrir(contexte,objet,{limite=1000,compter=false,script,vue=false}={}) {
+  async function ouvrir(contexte,objet,{limite=1000,compter=false,script,vue=false,texte}={}) {
     if (!contexte.disponible()) return;
     const lecture=objet && !script && !vue;
     // Une table système (sqlite_master…) n’a pas de colonnes au catalogue : lecture par *.
@@ -406,7 +408,7 @@ const LectureSQL={
     } else if (script || vue) {
       const r=await objetApi(contexte,objet,vue?"definition":"script",script);
       initial=r.sql.replace(/\r\n?/g,"\n");
-    }
+    } else if (texte!=null) initial=String(texte).replace(/\r\n?/g,"\n");
     const id=contexte.session.id;
     const onglet=await contexte.api(route+"ouvrir",{id});
     const identifiants={id,onglet:onglet.id};
@@ -434,6 +436,77 @@ const LectureSQL={
     d.editeur.aller(0);
     if (lecture) await executer(d);
   }
+  // ---------------------------------------------------------------- Historique
+  // Le serveur note chaque exécution de la fenêtre SQL ; ce document la relit et la filtre.
+  const historiques=new Map();
+  const affichage=300;
+  const dateLocale=iso=>{ const x=new Date(iso); return isNaN(x) ? String(iso) : x.toLocaleString("fr-FR",{dateStyle:"short",timeStyle:"medium"}); };
+  async function chargerHistorique(x) {
+    x.chargement=true;
+    x.actualiser();
+    try {
+      const r=await x.contexte.api("modules/historique?n=5000");
+      Object.assign(x,{entrees:r.entrees||[],actif:r.actif,fichier:r.fichier,maximum:r.maximum,alerte:r.erreur||"",erreur:""});
+    } catch (e) { x.erreur=e.message; }
+    finally { x.chargement=false; x.actualiser(); }
+  }
+  function rafraichirHistoriques() {
+    for (const x of historiques.values()) if (!x.chargement) chargerHistorique(x);
+  }
+  function ouvrirHistorique(contexte) {
+    const cle=contexte.session.id;
+    let x=historiques.get(cle);
+    if (!x) {
+      x={contexte,actualiser:contexte.actualiserDocument,filtre:"",toutes:false,entrees:[],chargement:false,erreur:"",cle};
+      historiques.set(cle,x);
+    }
+    contexte.ouvrirDocument("historique",{id:"historique",titre:t.historique,donnees:x});
+    return chargerHistorique(x);
+  }
+  async function viderHistorique(x) {
+    if (!window.confirm(t.viderConfirmer)) return;
+    try { await x.contexte.api("modules/historique/vider",{}); }
+    catch (e) { x.erreur=e.message; }
+    await chargerHistorique(x);
+  }
+  function rendreHistorique({contexte,donnees:x}) {
+    const motif=x.filtre.trim().toLowerCase();
+    const chemin=contexte.session?.chemin;
+    const retenues=x.entrees.filter(e=>(x.toutes || !chemin || e.base===chemin) && (!motif || String(e.sql).toLowerCase().includes(motif)));
+    const reprendre=e=>ouvrir(contexte,null,{texte:e.sql}).catch(err=>{ x.erreur=err.message; x.actualiser(); });
+    const bouton=(texte,fn,aide=texte,disabled=false)=>h("button",{type:"button",class:"btn",title:aide,disabled,onClick:fn},texte);
+    return h("section",{class:"hist-fenetre"},
+      h("div",{class:"req-outils"},
+        h("input",{class:"saisie hist-filtre",type:"search",placeholder:t.filtrerHistorique,"aria-label":t.filtrerHistorique,
+          value:x.filtre,onInput:e=>{ x.filtre=e.currentTarget.value; x.actualiser(); }}),
+        h("label",{class:"hist-toutes"},h("input",{type:"checkbox",checked:x.toutes,
+          onChange:e=>{ x.toutes=e.currentTarget.checked; x.actualiser(); }}),t.toutesBases),
+        bouton(T.actualiser,()=>chargerHistorique(x),T.actualiser,x.chargement),
+        bouton(t.vider,()=>viderHistorique(x),t.vider,x.chargement || !x.entrees.length || x.actif===false)),
+      x.erreur && h("div",{role:"alert",class:"req-echec"},x.erreur),
+      x.alerte && h("div",{role:"status",class:"req-echec"},t.historiqueEchec+" "+x.alerte),
+      h("p",{class:"hist-resume texte-2"},
+        x.actif===false ? t.historiqueInactif :
+        x.chargement && !x.entrees.length ? T.chargement :
+        [retenues.length.toLocaleString("fr-FR")+" "+(retenues.length>1?t.requetes:t.requeteUne),
+          retenues.length>affichage ? " · "+t.premieres.replace("{n}",affichage) : "",
+          x.fichier ? h("span",{class:"hist-fichier",title:x.fichier}," · "+x.fichier) : ""]),
+      h("div",{class:"hist-liste"},
+        !retenues.length && x.actif!==false && !x.chargement ? h("p",{class:"hist-vide texte-2"},t.aucunHistorique) :
+        retenues.slice(0,affichage).map(e=>h("article",{class:"hist-entree"+(e.erreur?" hist-erreur":""),
+            onDblClick:()=>reprendre(e)},
+          h("div",{class:"hist-tete"},
+            h("span",{class:"hist-date"},dateLocale(e.date)),
+            h("span",{class:"hist-base tronque",title:e.base},String(e.base||"").split(/[\\/]/).pop()),
+            h("span",null,nombre(e.dureeMs)+" ms"),
+            e.erreur ? h("span",{class:"hist-message",title:e.erreur},e.erreur) :
+              h("span",null,nombre(e.lignes)+" "+(e.lignes>1?t.lignesLues:t.ligneLue)),
+            e.tronque && h("span",{class:"hist-message"},t.tronque),
+            h("span",{class:"hist-actions"},
+              bouton(t.rouvrir,()=>reprendre(e),t.rouvrirAide,!contexte.disponible?.()),
+              bouton(t.copier,()=>navigator.clipboard.writeText(e.sql)))),
+          EditeurSQL.extrait(String(e.sql).split("\n").slice(0,6).join("\n")+(String(e.sql).split("\n").length>6?"\n…":""))))));
+  }
   const nouvelle={libelle:t.nouvelle,icone:"requete",desactive:c=>!c.disponible(),
     raccourci:e=>e.ctrlKey && !e.repeat && !e.shiftKey && (e.key.toLowerCase()==="n" || e.code==="KeyN"),executer:c=>ouvrir(c)};
   const premieres={libelle:T.premier,icone:"executer",premieresLignes:true,
@@ -450,7 +523,8 @@ const LectureSQL={
   const scriptsAnnexe=["CREATE","DROP"].map((script,ordre)=>({libelle:script,icone:"script",ordre,
     executer:c=>ouvrir(c,c.objet,{script})}));
   PSModules.enregistrer("requete",{
-    barreOutils:[nouvelle,{...premieres,visible:c=>!!c.session}],
+    barreOutils:[nouvelle,{...premieres,visible:c=>!!c.session},
+      {libelle:t.historique,icone:"historique",visible:c=>!!c.session,desactive:c=>!c.disponible(),executer:c=>ouvrirHistorique(c)}],
     menuContextuel:[
       {...nouvelle,groupe:10,ordre:10,visible:c=>!!c.session && !c.objet},
       {...premieres,premieresLignes:false,groupe:10,ordre:10,visible:cible,libelle:t.deuxCents,executer:c=>ouvrir(c,c.objet,{limite:200})},
@@ -473,6 +547,7 @@ const LectureSQL={
       {groupe:10,ordre:10,visible:c=>!!c.colonne,libelle:t.copierNom,icone:"copier",
         executer:c=>navigator.clipboard.writeText(c.colonne.nom)}],
     onglets:{sql:{titre:t.titre,icone:"requete",rendre,etat,clavier,avantFermeture,
-      renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },liberer:d=>appel(d,"fermer"),depart}}
+      renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },liberer:d=>appel(d,"fermer"),depart},
+      historique:{titre:t.historique,icone:"historique",rendre:rendreHistorique,liberer:x=>{ historiques.delete(x.cle); }}}
   });
 }

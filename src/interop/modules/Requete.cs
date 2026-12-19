@@ -80,6 +80,7 @@ public sealed partial class Connexion {
         if (courante) Courante(texte,debut,out debut,out fin);
         else if (debut == fin) { debut = 0; fin = texte.Length; }
         string sql = texte.Substring(debut,fin-debut);
+        DernierSql = sql;
         byte[] octets = Encoding.UTF8.GetBytes(sql);
         var jeux = new StringBuilder("{\"jeux\":[");
         var messages = new StringBuilder();
@@ -105,6 +106,7 @@ public sealed partial class Connexion {
             };
             if (erreur != null) {
                 var e = erreur as ErreurSql;
+                if (DerniereErreur == null) DerniereErreur = erreur.Message;
                 message["erreur"] = erreur.Message;
                 message["code"] = e == null ? 0 : e.Code;
                 message["codeEtendu"] = e == null ? 0 : e.CodeEtendu;
@@ -179,6 +181,7 @@ public sealed partial class Connexion {
                 // Parcourir a déjà finalisé l’instruction, même pour le dernier lot partiel.
                 if (entete != null) {
                     if (taille > 0) publier();
+                    LignesLues += nombre;
                     jeux.Append(entete).Append("],\"nombre\":").Append(nombre)
                         .Append(",\"plafondAtteint\":").Append(plafond > 0 && nombre == plafond ? "true}" : "false}");
                     entete = null;
