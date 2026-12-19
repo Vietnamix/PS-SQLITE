@@ -33,6 +33,21 @@
 .sql-texte textarea::selection { color:HighlightText; background:Highlight; }
 .sql-texte textarea::placeholder { color:var(--texte-3); }
 .sql-texte textarea:focus-visible { outline-offset:-2px; }
+.sql-propositions {
+  position:fixed; z-index:60; margin:0; padding:4px 0; list-style:none; min-width:220px; max-width:440px; max-height:240px;
+  overflow:auto; background:var(--fond-surface); color:var(--texte); border:1px solid var(--bord); border-radius:var(--r-2);
+  box-shadow:var(--ombre-2); font:13px/22px var(--police-code); font-variant-ligatures:none;
+}
+.sql-propositions li { display:flex; align-items:center; gap:8px; padding:0 10px 0 6px; cursor:pointer; white-space:nowrap; }
+.sql-propositions li:hover { background:var(--fond-survol); }
+.sql-propositions li.actif { background:var(--fond-selection); }
+.sqlp-genre { flex:none; width:4.5ch; text-align:center; font-size:11px; line-height:16px; border-radius:var(--r-1); color:var(--texte-2); background:var(--fond-entete); }
+.sqlp-colonne { color:var(--accent-texte); background:var(--accent-doux); }
+.sqlp-mot { color:var(--sql-mot); }
+.sqlp-fonction { color:var(--sql-fonction); }
+.sqlp-nom { overflow:hidden; text-overflow:ellipsis; }
+.sqlp-detail { margin-left:auto; padding-left:12px; color:var(--texte-3); font-size:12px; overflow:hidden; text-overflow:ellipsis; }
+@media (forced-colors:active) { .sql-propositions li.actif { outline:2px solid Highlight; } }
 .sql-extrait { display:block; font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .sql-ligne { display:grid; grid-template-columns:max-content minmax(0,1fr); }
 .sql-numero { min-width:4ch; margin-right:1ch; padding-right:1ch; border-right:1px solid var(--bord); }

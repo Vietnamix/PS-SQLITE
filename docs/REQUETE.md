@@ -8,6 +8,16 @@ Chaque onglet possède sa propre connexion. Le serveur reprend le chemin et le m
 
 Les numéros de ligne restent visibles pendant le défilement. Les mots-clés SQLite apparaissent en bleu, les chaînes en rouge, les commentaires en vert, les fonctions en magenta et la ponctuation en gris. Tab insère une tabulation, Maj+Tab permet de quitter la zone et Ctrl+Z annule la dernière saisie.
 
+### Autocomplétion
+
+L’éditeur propose des noms pendant la saisie, d’après le catalogue de la base active :
+
+- après `FROM`, `JOIN`, `INTO`, `UPDATE` ou une virgule de la liste `FROM` : les tables et les vues ;
+- après un alias ou un nom de table suivi d’un point (`c.`) : les colonnes de cette table, avec leur type ;
+- ailleurs : d’abord les colonnes des tables citées dans l’instruction courante, même après le curseur, puis les alias, les tables, les mots-clés et les fonctions.
+
+La liste s’ouvre après un point ou dès deux caractères. **Ctrl+Espace** l’ouvre à tout moment. Les flèches, Page précédente et Page suivante choisissent, **Entrée** ou **Tab** insèrent, **Échap** ferme. La comparaison ignore la casse et les accents. Un nom qui l’exige est inséré entre guillemets doubles, par exemple `"Données été"` ou `"order"`. Aucune proposition n’apparaît dans une chaîne, un nom cité ou un commentaire, ni après un alias inconnu.
+
 **Ouvrir** charge un fichier SQL dans la requête active après accord si le texte a changé. La connexion et une éventuelle transaction restent ouvertes. **Enregistrer** ou Ctrl+S écrit le texte entier en UTF-8 sans BOM. Au premier enregistrement ou avec **Enregistrer sous…** (Ctrl+Maj+S), choisissez un dossier et saisissez le nom complet avec son extension `.sql` ou `.txt`. Le serveur demande confirmation avant chaque remplacement. Même sur une base en lecture seule, vous pouvez enregistrer le texte dans un fichier local accessible en écriture.
 
 L’ouverture reconnaît UTF-8 avec ou sans BOM et UTF-16 dans les deux ordres d’octets. Sans BOM, les zéros alternés permettent de repérer un texte UTF-16 usuel. Un texte sans BOM non reconnu et invalide en UTF-8 est lu en Windows-1252. Les fins de ligne deviennent LF. Le corps JSON d’enregistrement ou d’exécution reste limité à 1 Mio.

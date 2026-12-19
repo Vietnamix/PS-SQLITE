@@ -357,7 +357,9 @@ const LectureSQL={
         el.onlostpointercapture=()=>{ el.onpointermove=null; };
       }});
   }
-  function rendre({donnees:d}) {
+  function rendre({contexte,donnees:d}) {
+    // Catalogue de la base pour l'autocomplétion, repris à chaque rendu.
+    if (contexte?.schema?.length) d.schemaVu=contexte.schema;
     const bloque=d.occupe || d.operation || !d.contexte.disponible();
     const bouton=(texte,fn,classe="",aide=texte,disabled=bloque)=>h("button",{
       type:"button",class:"btn "+classe,title:aide,disabled:!!disabled,onClick:fn},texte);
@@ -424,7 +426,7 @@ const LectureSQL={
         d.erreur="";
         d.actualiser();
       }
-    },{libelle:t.editeur,aide:t.aide,selection:({debut,fin})=>{
+    },{libelle:t.editeur,aide:t.aide,catalogue:()=>d.schemaVu||d.contexte.schema||[],selection:({debut,fin})=>{
       const active=fin>debut;
       if (active!==d.selection) { d.selection=active; d.actualiser(); }
     }});

@@ -48,6 +48,114 @@ const EditeurSQL=(()=>{
     analyser(ligne,etat,(classe,texte)=>liste.push({classe,texte}));
     return liste;
   }
+  // ---------------------------------------------------------------- Autocomplétion
+  let compteurListes=0;
+  const caractereNom=/[\w$\u0080-\uffff]/;
+  const sansAccent=s=>String(s).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  const nomNu=t=>/^["`]/.test(t) ? t.slice(1,-1).replaceAll(t[0]+t[0],t[0]) : /^\[/.test(t) ? t.slice(1,-1) : t;
+  const citerNom=n=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(n) && !mots.has(n.toUpperCase()) ? n : '"'+n.replaceAll('"','""')+'"';
+  // Mots qui ouvrent une clause : ils terminent une liste de tables.
+  const clauses=new Set("SELECT FROM WHERE GROUP ORDER HAVING LIMIT OFFSET ON USING SET VALUES UNION EXCEPT INTERSECT WINDOW RETURNING JOIN INNER LEFT RIGHT FULL CROSS NATURAL OUTER".split(" "));
+  const avantTable=new Set(["FROM","JOIN","INTO","UPDATE","TABLE"]);
+  // Jetons significatifs du texte, avec leur position absolue.
+  function decouper(texte) {
+    const liste=[];
+    let etat="",decalage=0;
+    for (const ligne of texte.split("\n")) {
+      let p=decalage;
+      etat=analyser(ligne,etat,(classe,t)=>{
+        if (classe!=="" && classe!=="commentaire") liste.push({classe,texte:t,debut:p,fin:p+t.length});
+        p+=t.length;
+      });
+      decalage+=ligne.length+1;
+    }
+    return liste;
+  }
+  // Propose des noms et des mots pour le curseur, d'après le catalogue des tables et des vues.
+  // Retourne null dans une chaîne, un nom cité ou un commentaire.
+  function proposer(texte,position,catalogue=[],manuel=false) {
+    const lignes=texte.slice(0,position).split("\n");
+    let etat="",dernier=null;
+    for (const ligne of lignes) { dernier=null; etat=analyser(ligne,etat,(classe,t)=>{ if (classe || t.trim()) dernier={classe,t}; }); }
+    if (etat || (dernier?.classe==="commentaire" && dernier.t.startsWith("--"))) return null;
+    let debut=position;
+    while (debut>0 && caractereNom.test(texte[debut-1])) debut--;
+    if (debut<position && /\d/.test(texte[debut]) && !/[A-Za-z_]/.test(texte.slice(debut,position))) return null;
+    const prefixe=texte.slice(debut,position);
+    const jetons=decouper(texte);
+    // Instruction courante : entre les points-virgules qui entourent le curseur.
+    let haut=0,bas=texte.length;
+    for (const j of jetons) {
+      if (j.texte!==";") continue;
+      if (j.fin<=debut) haut=j.fin; else if (j.debut>=position) { bas=j.debut; break; }
+    }
+    const instruction=jetons.filter(j=>j.debut>=haut && j.fin<=bas && (j.fin<=debut || j.debut>=position));
+    const objets=new Map(), noms=new Map();
+    for (const o of catalogue||[]) noms.set(sansAccent(o.nom),o);
+    // Tables citées par FROM, JOIN, UPDATE ou INTO, avec leurs alias.
+    for (let i=0;i<instruction.length;i++) {
+      const m=instruction[i].texte.toUpperCase();
+      if (!avantTable.has(m)) continue;
+      let k=i+1;
+      while (k<instruction.length) {
+        let j=instruction[k];
+        if (instruction[k+1]?.texte==="." && instruction[k+2]) { k+=2; j=instruction[k]; }
+        if (j.classe!=="identifiant") break;
+        const o=noms.get(sansAccent(nomNu(j.texte)));
+        k++;
+        if (instruction[k]?.texte.toUpperCase()==="AS") k++;
+        const alias=instruction[k]?.classe==="identifiant" && !clauses.has(instruction[k].texte.toUpperCase()) ? instruction[k++] : null;
+        if (o) {
+          objets.set(sansAccent(o.nom),o);
+          if (alias) objets.set(sansAccent(nomNu(alias.texte)),o);
+        }
+        if (m!=="FROM" || instruction[k]?.texte!==",") break;
+        k++;
+      }
+    }
+    const precedents=instruction.filter(j=>j.fin<=debut);
+    const precedent=precedents.at(-1);
+    let qualifiant=null;
+    if (precedent?.texte==="." && precedent.fin===debut) {
+      const q=precedents.at(-2);
+      if (!q || q.classe!=="identifiant") return null;
+      qualifiant=sansAccent(nomNu(q.texte));
+    }
+    const elements=[];
+    const ajouter=(libelle,insertion,genre,detail="",rang=0)=>elements.push({libelle,insertion,genre,detail,rang});
+    const colonnes=o=>(o.colonnes||[]).forEach(c=>ajouter(c.nom,citerNom(c.nom),"colonne",[c.type,o.nom].filter(Boolean).join(" · "),0));
+    if (qualifiant) {
+      const o=objets.get(qualifiant) || noms.get(qualifiant);
+      if (o) colonnes(o);
+      else if (qualifiant==="main") for (const x of catalogue||[]) ajouter(x.nom,citerNom(x.nom),x.type==="view"?"vue":"table","",1);
+      else return null;
+    } else {
+      const derniereClause=[...precedents].reverse().find(j=>clauses.has(j.texte.toUpperCase()) || avantTable.has(j.texte.toUpperCase()));
+      const versTable=precedent && (avantTable.has(precedent.texte.toUpperCase()) ||
+        (precedent.texte==="," && derniereClause?.texte.toUpperCase()==="FROM"));
+      if (versTable) for (const x of catalogue||[]) ajouter(x.nom,citerNom(x.nom),x.type==="view"?"vue":"table","",0);
+      else {
+        const vus=new Set();
+        for (const o of objets.values()) { if (vus.has(o)) continue; vus.add(o); colonnes(o); }
+        for (const [cle,o] of objets) if (cle!==sansAccent(o.nom)) ajouter(cle,cle,"alias",o.nom,1);
+        for (const x of catalogue||[]) ajouter(x.nom,citerNom(x.nom),x.type==="view"?"vue":"table","",2);
+        if (prefixe || manuel) {
+          for (const mot of mots) ajouter(mot,mot,"mot","",3);
+          for (const f of fonctions) ajouter(f,f+"(","fonction","",4);
+        }
+      }
+    }
+    const cle=sansAccent(prefixe);
+    const vus=new Set();
+    const retenus=elements.filter(e=>{
+      const k=e.genre+"\n"+e.libelle;
+      if (vus.has(k) || !sansAccent(e.libelle).startsWith(cle)) return false;
+      vus.add(k);
+      return true;
+    }).sort((a,b)=>a.rang-b.rang || a.libelle.localeCompare(b.libelle,"fr",{sensitivity:"base"})).slice(0,100);
+    return {debut,fin:position,prefixe,qualifie:!!qualifiant,elements:retenus};
+  }
+
   // Pour les courts extraits, conserver la sélection native du texte affiché.
   function extrait(texte,premiere=1) {
     let etat="";
@@ -117,6 +225,138 @@ const EditeurSQL=(()=>{
       peindre();
       suivre();
     }
+    // Liste de propositions : hors de l'arbre Preact, en position fixe pour déborder de l'éditeur.
+    const catalogue=options.catalogue;
+    const identifiantListe="sql-propositions-"+(++compteurListes);
+    let liste=null,propositions=null,insertion=false,largeur=0;
+    const genres={colonne:"col",table:"tab",vue:"vue",alias:"alias",mot:"mot",fonction:"fn"};
+    function largeurCaractere() {
+      if (largeur) return largeur;
+      try {
+        const c=document.createElement("canvas").getContext?.("2d");
+        // Le raccourci font calculé peut être vide (font-variant-ligatures) : le recomposer.
+        const s=c && zone ? getComputedStyle(zone) : null;
+        if (s) { c.font=s.fontStyle+" "+s.fontWeight+" "+s.fontSize+" "+s.fontFamily; largeur=c.measureText("MMMMMMMMMM").width/10; }
+      } catch (e) { largeur=0; }
+      return largeur || 8.4;
+    }
+    function fermerPropositions() {
+      propositions=null;
+      if (liste) { liste.remove(); liste=null; }
+      if (zone && catalogue) {
+        zone.setAttribute("aria-expanded","false");
+        zone.removeAttribute("aria-activedescendant");
+        zone.removeAttribute("aria-controls");
+      }
+    }
+    function placer() {
+      const r=zone.getBoundingClientRect?.();
+      if (!liste || !r || r.top==null) return;
+      const s=getComputedStyle(zone), hauteur=parseFloat(s.lineHeight)||21;
+      const avant=texte.slice(0,propositions.debut).split("\n");
+      let colonne=0;
+      for (const c of avant.at(-1)) colonne=c==="\t" ? colonne+4-colonne%4 : colonne+1;
+      const x=r.left+(parseFloat(s.paddingLeft)||12)+colonne*largeurCaractere()-(zone.scrollLeft||0);
+      const bas=r.top+(parseFloat(s.paddingTop)||10)+avant.length*hauteur-(zone.scrollTop||0);
+      const haut=Math.min(liste.scrollHeight||240,240);
+      liste.style.left=Math.max(4,Math.min(x,innerWidth-(liste.offsetWidth||260)-4))+"px";
+      liste.style.top=(bas+haut>innerHeight-4 && bas-hauteur-haut>4 ? bas-hauteur-haut : bas)+"px";
+    }
+    function dessinerPropositions() {
+      if (!liste) {
+        liste=document.createElement("ul");
+        liste.className="sql-couleurs sql-propositions";
+        liste.id=identifiantListe;
+        liste.setAttribute("role","listbox");
+        liste.setAttribute("aria-label","Propositions");
+        // Garder le focus dans l'éditeur pendant un clic dans la liste.
+        liste.onmousedown=e=>e.preventDefault();
+        document.body.appendChild(liste);
+      }
+      liste.replaceChildren(...propositions.elements.map((e,i)=>{
+        const li=document.createElement("li");
+        li.id=identifiantListe+"-"+i;
+        li.setAttribute("role","option");
+        li.setAttribute("aria-selected",String(i===propositions.actif));
+        if (i===propositions.actif) li.className="actif";
+        const genre=document.createElement("span");
+        genre.className="sqlp-genre sqlp-"+e.genre;
+        genre.textContent=genres[e.genre]||e.genre;
+        const nom=document.createElement("span");
+        nom.className="sqlp-nom";
+        nom.textContent=e.libelle;
+        li.append(genre,nom);
+        if (e.detail) {
+          const detail=document.createElement("span");
+          detail.className="sqlp-detail";
+          detail.textContent=e.detail;
+          li.append(detail);
+        }
+        li.onclick=()=>{ propositions.actif=i; accepter(); };
+        return li;
+      }));
+      zone.setAttribute("aria-expanded","true");
+      zone.setAttribute("aria-controls",identifiantListe);
+      zone.setAttribute("aria-activedescendant",identifiantListe+"-"+propositions.actif);
+      placer();
+      liste.children[propositions.actif]?.scrollIntoView?.({block:"nearest"});
+    }
+    function ouvrirPropositions(manuel) {
+      if (!catalogue || !zone || zone.readOnly || zone.selectionStart!==zone.selectionEnd) return fermerPropositions();
+      const p=proposer(texte,zone.selectionStart,catalogue()||[],manuel || !!propositions?.manuel);
+      if (!p || !p.elements.length) return fermerPropositions();
+      // Ouverture automatique après un point ou dès deux caractères ; Ctrl+Espace ouvre toujours.
+      if (!manuel && !propositions && !p.qualifie && p.prefixe.length<2) return fermerPropositions();
+      if (!manuel && propositions && !propositions.manuel && !p.qualifie && !p.prefixe) return fermerPropositions();
+      if (!manuel && p.elements.length===1 && p.elements[0].libelle===p.prefixe) return fermerPropositions();
+      p.manuel=manuel || !!propositions?.manuel;
+      p.actif=0;
+      propositions=p;
+      dessinerPropositions();
+    }
+    function accepter() {
+      const p=propositions, e=p?.elements[p.actif];
+      fermerPropositions();
+      if (!e) return;
+      zone.focus();
+      zone.setSelectionRange(p.debut,p.fin);
+      insertion=true;
+      let fait=false;
+      try { fait=!!document.execCommand?.("insertText",false,e.insertion); } finally { insertion=false; }
+      if (!fait || zone.value!==texte) {
+        if (!fait) zone.setRangeText(e.insertion,p.debut,p.fin,"end");
+        definir(zone.value);
+        changer();
+      }
+    }
+    function suggerer(e) {
+      if (!catalogue || insertion) return;
+      const type=e.inputType||"";
+      if (type==="insertText" && e.data?.length===1 && /[\w$\u0080-\uffff.]/.test(e.data)) return ouvrirPropositions(false);
+      if (type.startsWith("delete") && propositions) return ouvrirPropositions(false);
+      fermerPropositions();
+    }
+    function touche(e) {
+      if (propositions && !e.isComposing) {
+        const n=propositions.elements.length;
+        const aller=i=>{ e.preventDefault(); e.stopPropagation(); propositions.actif=Math.max(0,Math.min(n-1,i)); dessinerPropositions(); };
+        if (e.key==="ArrowDown") return aller(propositions.actif+1<n ? propositions.actif+1 : 0);
+        if (e.key==="ArrowUp") return aller(propositions.actif>0 ? propositions.actif-1 : n-1);
+        if (e.key==="PageDown") return aller(propositions.actif+8);
+        if (e.key==="PageUp") return aller(propositions.actif-8);
+        if ((e.key==="Enter" || e.key==="Tab") && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault(); e.stopPropagation();
+          return accepter();
+        }
+        if (e.key==="Escape") { e.preventDefault(); e.stopPropagation(); return fermerPropositions(); }
+        if (["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) fermerPropositions();
+      }
+      if (catalogue && e.ctrlKey && !e.altKey && !e.shiftKey && (e.key===" " || e.code==="Space")) {
+        e.preventDefault(); e.stopPropagation();
+        return ouvrirPropositions(true);
+      }
+      tabuler(e);
+    }
     function tabuler(e) {
       if (zone.readOnly || e.key!=="Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.isComposing) return;
       e.preventDefault();
@@ -145,10 +385,14 @@ const EditeurSQL=(()=>{
           h("div",{class:"sql-miroir","aria-hidden":true,ref:attacherMiroir}),
           h("textarea",{ref:attacher,class:"req-sql",value:texte,readOnly:!!lecture,
             wrap:"off",spellcheck:false,"aria-label":libelle,placeholder:options.aide||"",
-            onInput:e=>{ definir(e.currentTarget.value); changer(); },
-            onScroll:peindre,onSelect:suivre,onSelectionChange:suivre,onKeyUp:suivre,onPointerUp:suivre,onKeyDown:tabuler})))
+            ...(catalogue ? {"aria-autocomplete":"list","aria-haspopup":"listbox"} : {}),
+            onInput:e=>{ definir(e.currentTarget.value); changer(); suggerer(e); },
+            // La saisie fait défiler la zone pour suivre le curseur : la liste suit au lieu de se fermer.
+            onScroll:()=>{ peindre(); if (propositions) placer(); },onBlur:fermerPropositions,onPointerDown:fermerPropositions,
+            onSelect:suivre,onSelectionChange:suivre,onKeyUp:suivre,onPointerUp:suivre,onKeyDown:touche}))),
+      propositions:()=>propositions,fermerPropositions
     };
   }
-  return {creerEditeur,completer,jetons,extrait};
+  return {creerEditeur,completer,jetons,extrait,proposer};
 })();
 const creerEditeur=EditeurSQL.creerEditeur;
