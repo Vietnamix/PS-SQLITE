@@ -61,6 +61,8 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/televerser?id=…` | Session dans la requête d’URL, octets dans le corps | Identifiant du téléversement et taille en octets |
 | `GET /api/modules/historique?n=…` | Nombre d’entrées de 1 à 5 000, 1 000 par défaut | `{actif, fichier, maximum, erreur?, entrees[{date, base, sql, tronque?, dureeMs, lignes, erreur?}]}`, la plus récente en tête. `actif` vaut `false` avec `-SansHistorique` |
 | `POST /api/modules/historique/vider` | `{}` | `{}` après suppression du fichier d’historique |
+| `POST /api/modules/sauvegarde/lancer` | `{id, chemin, travail, verifier?, compresser?, remplacer?}` ; `travail` : 16 à 64 chiffres hexadécimaux minuscules choisis par le client | Si le fichier existe sans `remplacer` : `{confirmer:true, chemin}`. Sinon flux NDJSON : `{etape:"copie", pages, total}` au plus toutes les 150 ms, `{etape:"verification"}`, `{etape:"compression"}`, puis `{fin:true, messages:[], chemin, octets, pages, taillePage, compresse, dureeMs, verification?}` ou `{messages:[], erreur, interrompue}` |
+| `POST /api/modules/sauvegarde/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune sauvegarde de ce nom n’est en cours |
 | `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités

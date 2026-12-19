@@ -21,6 +21,15 @@
     Moteur = 'winsqlite3.dll de Windows ; fonctions réduites avant 3.39 (-APropos)'
 
     Nouveautes = @(
+        @{ Version = '0.8.0'; Lignes = @(
+            "EDIT1 : Éditeur SQL : rechercher, remplacer, atteindre une ligne (Ctrl+F,"
+            "        Ctrl+H, Ctrl+G, F3), commenter (Ctrl+K puis C ou U, Ctrl+/),"
+            "        retraits, casse ; mot fautif souligné après une erreur."
+            "GRIL1 : Grille de résultats : sélection de cellules, lignes, colonnes ;"
+            "        Ctrl+C, Ctrl+Maj+C avec les en-têtes, menu contextuel."
+            "SAUV1 : Sauvegarde en ligne d'une base ouverte (API backup de SQLite),"
+            "        progression, vérification quick_check, compression .zip."
+        ) }
         @{ Version = '0.7.0'; Lignes = @(
             "AUTO1 : Autocomplétion dans l'éditeur SQL : tables après FROM ou JOIN,"
             "        colonnes après « alias. », colonnes des tables de l'instruction,"
@@ -57,6 +66,7 @@
         'v0.5.0  2026-12-18  Compatibilité Windows 10, erreurs visibles (J5)'
         'v0.6.0  2026-12-18  Explorateur complet, en-tête et À propos (J6)'
         'v0.7.0  2026-12-19  Autocomplétion, historique des requêtes, banc de test (J7)'
+        'v0.8.0  2026-12-19  Outils de l''éditeur, copie de la grille, sauvegarde (J8)'
     )
 
     Parametres = @{

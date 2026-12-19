@@ -1,0 +1,14 @@
+.corps-sauvegarde { margin:var(--e-4); padding:var(--e-5); align-self:flex-start; width:min(760px, calc(100% - 2 * var(--e-4)));
+  display:grid; gap:var(--e-4); overflow:auto; }
+.sv-entete { display:grid; gap:var(--e-2); padding-bottom:var(--e-3); border-bottom:1px solid var(--bord); }
+.sv-entete h2 { margin:0; font-size:var(--t-16); }
+.sv-entete p { margin:0; }
+.sv-source { font-family:var(--police-code); font-size:var(--t-12); overflow-wrap:anywhere; }
+.corps-sauvegarde .saisie-groupe > .saisie { flex:1; min-width:0; }
+.sv-options { display:flex; flex-wrap:wrap; gap:var(--e-2) var(--e-5); }
+.sv-actions { display:flex; gap:var(--e-2); }
+.sv-progression { display:grid; gap:var(--e-1); }
+.sv-bilan { display:grid; grid-template-columns:max-content 1fr; gap:var(--e-1) var(--e-3); margin:var(--e-2) 0 0; }
+.sv-bilan dt { color:var(--texte-2); }
+.sv-bilan dd { margin:0; overflow-wrap:anywhere; }
+.corps-sauvegarde .bandeau p { margin:var(--e-2) 0 0; }
