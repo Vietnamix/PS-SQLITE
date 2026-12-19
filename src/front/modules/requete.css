@@ -15,7 +15,7 @@
 .req-fichiers .tronque { flex:1; text-align:right; }
 .req-execution [role=timer] { font-variant-numeric:tabular-nums; color:var(--accent-texte); }
 .req-aide,.req-legende { color:var(--texte-2); font-size:var(--t-12); padding:var(--e-2) var(--e-3); }
-.req-jeux,.req-messages { flex:1 1 54%; overflow:auto; min-height:75px; }
+.req-jeux,.req-messages,.req-plan { flex:1 1 54%; overflow:auto; min-height:75px; }
 .req-jeux:not([hidden]) { display:flex; flex-direction:column; }
 .req-jeu { display:flex; flex:1 0 170px; min-height:0; flex-direction:column; border-bottom:1px solid var(--bord); }
 .req-jeu:only-child { flex-basis:0; }
@@ -46,6 +46,35 @@
 .hist-actions { margin-left:auto; display:flex; gap:var(--e-1); flex:none; }
 .hist-actions .btn { height:22px; padding:0 var(--e-2); font-size:var(--t-12); }
 .hist-entree .sql-extrait { padding:var(--e-1) var(--e-2); max-height:9.5em; overflow:hidden; }
+/* Plan d’exécution estimé (F-145, D-16) : arbre HTML indenté, une couleur par catégorie,
+   toujours doublée d’un badge texte. */
+.req-plan-entete { position:sticky; top:0; z-index:1; display:flex; flex-wrap:wrap; align-items:center; gap:var(--e-2) var(--e-3); padding:var(--e-2) var(--e-3); background:var(--fond-panneau); border-bottom:1px solid var(--bord); font-size:var(--t-12); }
+.req-plan-legende { display:flex; flex-wrap:wrap; gap:var(--e-2); margin:0; padding:0; list-style:none; }
+.req-plan-legende .req-plan-noeud { padding:1px var(--e-2) 1px 4px; cursor:help; }
+.req-plan-instruction { padding-bottom:var(--e-2); border-bottom:1px solid var(--bord); }
+.req-plan-instruction>.sql-extrait { padding:var(--e-1) var(--e-3); max-height:9.5em; overflow:auto; }
+.req-plan-instruction>.req-echec { margin:0 var(--e-3); }
+.req-plan-vide { margin:var(--e-1) var(--e-3); font-size:var(--t-12); }
+.req-plan-arbre,.req-plan-arbre ul { margin:0; padding:0; list-style:none; }
+.req-plan-arbre { padding:var(--e-1) var(--e-3); }
+.req-plan-arbre ul { margin-left:11px; padding-left:var(--e-3); border-left:1px dotted var(--bord-fort); }
+.req-plan-element { padding-top:3px; }
+.req-plan-noeud { display:inline-flex; align-items:center; gap:var(--e-2); max-width:100%; padding:2px var(--e-2) 2px 2px; border:1px solid var(--bord); border-left-width:4px; border-radius:var(--r-2); background:var(--fond-surface); font-size:var(--t-12); line-height:1.45; }
+.req-plan-detail { font-family:var(--police-code); overflow-wrap:anywhere; }
+.req-plan-badge { flex:none; padding:0 5px; border-radius:var(--r-1); font-size:var(--t-11); font-weight:var(--g-gras); letter-spacing:.02em; background:var(--fond-entete); color:var(--texte-2); }
+.req-plan-basculer { flex:none; width:18px; height:18px; padding:0; border:0; border-radius:var(--r-1); background:none; color:var(--texte-2); cursor:pointer; line-height:1; }
+.req-plan-basculer:hover,.req-plan-basculer:focus-visible { background:var(--fond-survol); color:var(--texte); }
+.req-plan-feuille { flex:none; width:18px; }
+.req-plan-ancien { font-size:var(--t-11); }
+.req-plan-scan { border-color:var(--avert-trait); background:var(--avert-doux); }
+.req-plan-scan .req-plan-badge { background:var(--avert-trait); color:#000; }
+.req-plan-automatique { border-color:var(--erreur-trait); background:var(--erreur-doux); border-left-width:6px; }
+.req-plan-automatique .req-plan-badge { background:var(--erreur); color:var(--texte-inverse); }
+.req-plan-search { border-color:var(--succes-trait); background:var(--succes-doux); }
+.req-plan-search .req-plan-badge { background:var(--succes); color:var(--texte-inverse); }
+.req-plan-tri { border-color:var(--info-trait); background:var(--info-doux); }
+.req-plan-tri .req-plan-badge { background:var(--info); color:var(--texte-inverse); }
+.req-plan-autre { border-left-color:var(--bord-fort); }
 /* Confirmation des instructions destructrices. */
 .req-destructions { width:min(680px, calc(100vw - 48px)); }
 .req-destructions p { margin:0; }

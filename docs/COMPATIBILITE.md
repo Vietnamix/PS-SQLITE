@@ -34,6 +34,8 @@ Les autres fonctions déclarées sont toutes antérieures à la 3.23 : `prepare_
 | `RETURNING` (édition des lignes) | 3.35.0 | grille ouverte en lecture seule, avec le motif et la version présente |
 | Tables `STRICT` (import) | 3.37.0 | déjà refusées avec un message clair |
 | Jointures RIGHT et FULL (concepteur) | 3.39.0 | le concepteur sonde le moteur réel et ne les propose que s'il les accepte |
+| `EXPLAIN QUERY PLAN` en arbre (`id`, `parent`) | 3.24.0 | plan estimé : colonnes lues par leur nom ; avant 3.24, liste à plat (`selectid`, `order`, `from`, `detail`), vérifiée seulement sur des lignes d'essai |
+| `SCAN` et `SEARCH` sans le mot `TABLE` | 3.36.0 | plan estimé : les deux formes sont reconnues pour la mise en couleur |
 
 Une requête tapée par l'utilisateur part telle quelle. Si le moteur la refuse, son message s'affiche dans l'onglet Messages.
 

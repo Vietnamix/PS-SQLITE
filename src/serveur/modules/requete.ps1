@@ -1,4 +1,4 @@
-﻿foreach ($operation in 'ouvrir','executer','etat','interrompre','fermer','lire-fichier','enregistrer','vue','objet') {
+﻿foreach ($operation in 'ouvrir','executer','etat','interrompre','fermer','lire-fichier','enregistrer','vue','objet','plan') {
     Register-PsSqliteRoute POST "/api/modules/requete/$operation" {
         $baseRequete = $null
         if (!$Etat.Sessions.TryGetValue([string]$corps.id,[ref]$baseRequete)) {
@@ -56,6 +56,11 @@
             }
             'interrompre' { Send-PsSqlite 200 ([PsSqlite.Json]::Texte(@{interrompu=$onglet.Interrompre()})) }
             'etat' { Send-PsSqlite 200 $onglet.EtatRequete() }
+            'plan' {
+                # Plan estimé : EXPLAIN QUERY PLAN sur la connexion de l’onglet, sans exécution ni historique.
+                if ($corps.sql -isnot [string]) { throw 'Texte SQL attendu.' }
+                Send-PsSqlite 200 $onglet.PlanEstime($corps.sql)
+            }
             'executer' {
                 if ($corps.sql -isnot [string]) { throw 'Texte SQL attendu.' }
                 foreach ($champ in 'debut','fin','plafond') {

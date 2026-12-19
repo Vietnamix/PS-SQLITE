@@ -22,6 +22,29 @@ const LectureSQL={
     await fin;
   }
 };
+// Plan d’exécution estimé (F-145) : catégorie de chaque étape et arbre construit par id et parent.
+const PlanSQL={
+  categorie(detail) {
+    const d=String(detail??"").toUpperCase();
+    if (/\bAUTOMATIC\b.*\bINDEX\b/.test(d)) return "automatique";
+    // SCAN CONSTANT ROW ne parcourt aucune table ; « SCAN TABLE » est la forme d’avant 3.36.
+    if (/^SCAN\b/.test(d)) return /^SCAN (TABLE )?CONSTANT ROW\b/.test(d) ? "autre" : "scan";
+    if (/^SEARCH\b/.test(d)) return "search";
+    if (/\bTEMP B-TREE\b/.test(d)) return "tri";
+    return "autre";
+  },
+  // Format « arbre » (depuis 3.24) : un nœud se rattache à la ligne précédente dont l’id vaut son
+  // parent, sinon à la racine. Format « plat » (avant 3.24) : toutes les lignes à la racine.
+  arbre(lignes,format="arbre") {
+    const noeuds=lignes.map(l=>({...l,enfants:[]})), indices=new Map(), racines=[];
+    noeuds.forEach((n,i)=>{
+      const p=format==="arbre" ? indices.get(n.parent) : undefined;
+      if (p!==undefined) noeuds[p].enfants.push(n); else racines.push(n);
+      if (format==="arbre" && !indices.has(n.id)) indices.set(n.id,i);
+    });
+    return racines;
+  }
+};
 {
   const t=PSModules.textes("requete");
   const {h}=preact;
@@ -109,7 +132,7 @@ const LectureSQL={
     d.arret=null;
     d.occupe=true;
     d.erreur="";
-    d.messages=false;
+    d.panneau="resultats";
     d.bilan={jeux:[],messages:[]};
     d.ecoule=0;
     d.commande=!!commande;
@@ -136,14 +159,8 @@ const LectureSQL={
       }
       d.bilan=LectureSQL.terminer(d.bilan.jeux,r);
       const echec=r.messages.some(m=>m.erreur);
-      d.messages=echec || !d.bilan.jeux.length;
-      // SQLite ne situe pas « no such table » ni « no such column » : retrouver le nom dans
-      // l'instruction, en le signalant comme emplacement déduit.
-      for (const m of r.messages) if (m.erreur && m.position<0 && m.texte) {
-        const nom=/^no such (?:table|column|function|index|view|collation sequence): (.+)$/i.exec(m.erreur)?.[1];
-        const trouve=nom && EditeurSQL.outils.occurrences(m.texte,nom.split(".").at(-1),{mot:true}).liste[0];
-        if (trouve) { m.position=m.debut+trouve.debut; m.deduite=true; }
-      }
+      d.panneau=echec || !d.bilan.jeux.length ? "messages" : "resultats";
+      for (const m of r.messages) deduirePosition(m);
       // Souligner l'erreur dans l'éditeur jusqu'à la prochaine modification du texte.
       const fautive=!commande && r.messages.find(m=>m.erreur && m.position>=0);
       d.editeur.marquerErreur?.(fautive ? fautive.position : null);
@@ -165,7 +182,7 @@ const LectureSQL={
       d.bilan.messages.push({incident:true,erreur:e.message,position:-1,debut,
         ligne:texte.slice(0,debut).split("\n").length,texte:sql.trim().slice(0,120),
         modifications:0,dureeMs:Math.round(performance.now()-depart),fin:new Date().toISOString()});
-      d.messages=true;
+      d.panneau="messages";
       d.incertain=true;
       await verifier(d);
       return false;
@@ -180,10 +197,59 @@ const LectureSQL={
       if (historiques.size) rafraichirHistoriques();
     }
   }
+  // SQLite ne situe pas « no such table » ni « no such column » : retrouver le nom dans
+  // l'instruction, en le signalant comme emplacement déduit.
+  function deduirePosition(m) {
+    if (!m.erreur || m.position>=0 || !m.texte) return;
+    const nom=/^no such (?:table|column|function|index|view|collation sequence): (.+)$/i.exec(m.erreur)?.[1];
+    const trouve=nom && EditeurSQL.outils.occurrences(m.texte,nom.split(".").at(-1),{mot:true}).liste[0];
+    if (trouve) { m.position=m.debut+trouve.debut; m.deduite=true; }
+  }
+  // Plan estimé (Ctrl+L) : même portée que F5, sans exécution, sans confirmation des instructions
+  // destructrices et sans historique. Le serveur prépare seulement EXPLAIN QUERY PLAN.
+  async function planifier(d) {
+    if (d.occupe || d.operation || !d.contexte.disponible() || d.incertain) return false;
+    d.operation=true;
+    d.erreur="";
+    d.actualiser();
+    try {
+      let sql,decalage=0,cible;
+      if (d.vue) {
+        const essai=await objetApi(d.contexte,d.vue,"tester",d.editeur.texte());
+        sql=essai.sql; decalage=essai.debut; cible=t.selectVue;
+      } else {
+        const {debut,fin}=d.editeur.selection(), selection=fin>debut;
+        sql=selection ? d.editeur.texte().slice(debut,fin) : d.editeur.texte();
+        decalage=selection ? debut : 0;
+        cible=selection ? t.fragment : t.entier;
+      }
+      if (!sql.trim()) { d.erreur=t.vide; return false; }
+      const r=await appel(d,"plan",{sql});
+      actualiserEtat(d,r);
+      const source=d.editeur.texte();
+      let ligne=1,indice=0;
+      for (const x of r.instructions) {
+        x.debut+=decalage;
+        x.fin+=decalage;
+        if (x.position>=0) x.position+=decalage;
+        while (indice<x.debut) if (source[indice++]==="\n") ligne++;
+        x.ligne=ligne;
+        deduirePosition(x);
+      }
+      d.plan={...r,cible,heure:new Date(),replies:new Set()};
+      d.panneau="plan";
+      return true;
+    } catch (e) { d.erreur=e.message; return false; }
+    finally { d.operation=false; d.actualiser(); }
+  }
   const duree=d=>(d.ecoule/1000).toFixed(1).replace(".",",")+" "+t.seconde;
   function clavier(e,d) {
     if (e.ctrlKey && !e.altKey && e.key.toLowerCase()==="s") {
       if (!e.repeat) fichier(d,d.vue?"modifier":e.shiftKey?"sous":"enregistrer");
+      return true;
+    }
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase()==="l") {
+      if (!e.repeat) planifier(d);
       return true;
     }
     const courante=e.ctrlKey && e.key==="Enter";
@@ -310,20 +376,64 @@ const LectureSQL={
         h("button",{type:"button",onClick:()=>d.editeur.aller(m.position<0?m.debut:m.position)},
           diagnostic+" · "+emplacement(d,m))));
   }
-  function resultats(d) {
-    const {jeux,messages}=d.bilan;
-    const onglet=(texte,actif)=>h("button",{type:"button",class:"onglet-res"+(actif?" actif":""),
-      "aria-pressed":actif,onClick:()=>{ d.messages=!d.messages; d.actualiser(); },disabled:actif},texte);
+  // ---------------------------------------------------------------- Plan estimé
+  const categoriesPlan=["scan","search","tri","automatique","autre"];
+  function noeudPlan(d,i,n) {
+    const cle=i+":"+n.id, replie=d.plan.replies.has(cle), enfants=n.enfants.length>0;
+    const categorie=PlanSQL.categorie(n.detail), info=t.planCategories[categorie];
+    const basculer=()=>{ if (replie) d.plan.replies.delete(cle); else d.plan.replies.add(cle); d.actualiser(); };
+    return h("li",{role:"treeitem","aria-expanded":enfants ? !replie : undefined,class:"req-plan-element"},
+      h("div",{class:"req-plan-noeud req-plan-"+categorie,title:info.aide},
+        enfants ? h("button",{type:"button",class:"req-plan-basculer","aria-label":replie?t.planDeplier:t.planReplier,
+          title:replie?t.planDeplier:t.planReplier,onClick:basculer},replie?"▸":"▾") : h("span",{class:"req-plan-feuille"}),
+        h("span",{class:"req-plan-badge"},info.badge),
+        h("span",{class:"req-plan-detail"},n.detail),
+        n.from!=null && h("span",{class:"req-plan-ancien texte-2"},"selectid "+n.selectid+" · order "+n.order+" · from "+n.from)),
+      enfants && !replie && h("ul",{role:"group"},n.enfants.map(e=>noeudPlan(d,i,e))));
+  }
+  function instructionPlan(d,x,i) {
+    const diagnostic=x.erreur && [t.erreur+" "+x.code,t.etendu+" "+x.codeEtendu,x.erreur].join(" · ");
+    const contenu=x.erreur ? h("div",{class:"req-echec"},
+        h("button",{type:"button",onClick:()=>d.editeur.aller(x.position<0?x.debut:x.position)},diagnostic+" · "+emplacement(d,x))) :
+      x.sansPlan ? h("p",{class:"req-plan-vide texte-2"},x.sansPlan==="pragma" ? t.planPragma : t.planVide) :
+      [x.format==="plat" && h("p",{class:"req-plan-vide texte-2"},t.planPlat),
+        h("ul",{role:"tree",class:"req-plan-arbre","aria-label":t.planArbre+" "+(i+1)},
+          PlanSQL.arbre(x.lignes,x.format).map(n=>noeudPlan(d,i,n))),
+        x.lignesTronquees && h("p",{class:"req-plan-vide texte-2"},t.planTronque)];
+    return h("section",{class:"req-plan-instruction"+(x.erreur?" req-plan-echec":""),key:i},
+      h("div",{class:"req-legende"},t.instruction+" "+(i+1)+" · "+t.ligne+" "+x.ligne,x.tronque && h("strong",null,t.tronqueExtrait)),
+      EditeurSQL.extrait(x.texte,x.ligne),contenu);
+  }
+  function plan(d) {
+    if (!d.plan) return h("p",{class:"req-aide"},t.planAucun);
+    const p=d.plan;
     return [
-      h("div",{class:"onglets-res"},onglet(T.resultats,!d.messages),onglet(t.messages,d.messages),
+      h("div",{class:"req-plan-entete"},
+        h("span",{class:"texte-2"},t.planTitre+" · "+p.cible+" · "+p.heure.toLocaleTimeString("fr-FR")+" · "+t.planSansExecution),
+        h("ul",{class:"req-plan-legende","aria-label":t.planLegende},categoriesPlan.map(c=>
+          h("li",{class:"req-plan-noeud req-plan-"+c,title:t.planCategories[c].aide},
+            h("span",{class:"req-plan-badge"},t.planCategories[c].badge),t.planCategories[c].libelle)))),
+      p.instructions.length ? p.instructions.map((x,i)=>instructionPlan(d,x,i)) : h("p",{class:"req-aide"},t.aucun),
+      p.instructionsTronquees && h("p",{class:"req-plan-vide texte-2"},t.planInstructionsTronquees)
+    ];
+  }
+  function resultats(d) {
+    const {jeux,messages,dureeMs}=d.bilan || {jeux:[],messages:[]};
+    const panneau=d.panneau || "resultats";
+    const onglet=(texte,cle)=>h("button",{type:"button",class:"onglet-res"+(panneau===cle?" actif":""),
+      "aria-pressed":panneau===cle,onClick:()=>{ d.panneau=cle; d.actualiser(); },disabled:panneau===cle},texte);
+    const temps=panneau==="plan" ? d.plan?.dureeMs : dureeMs;
+    return [
+      h("div",{class:"onglets-res"},onglet(T.resultats,"resultats"),onglet(t.messages,"messages"),onglet(t.plan,"plan"),
         d.occupe ? h("span",{class:"infos req-execution"},h("span",{class:"rotation-sql"}),t.execution+" · "+d.cible,
-          h("span",{role:"timer",ref:el=>d.chrono=el},duree(d))) : h("span",{class:"infos"},d.bilan.dureeMs==null?"":d.bilan.dureeMs+" "+T.ms)),
-      h("div",{class:"req-jeux",hidden:d.messages},jeux.map((j,i)=>
+          h("span",{role:"timer",ref:el=>d.chrono=el},duree(d))) : h("span",{class:"infos"},temps==null?"":temps+" "+T.ms)),
+      h("div",{class:"req-jeux",hidden:panneau!=="resultats"},jeux.map((j,i)=>
         h("section",{class:"req-jeu",key:i},
           h("div",{class:"req-legende"},t.jeu+" "+(i+1)+" · "+nombre(j.nombre)+" "+(j.nombre===1?T.ligne:T.lignes),
             j.partiel && h("strong",null,t.partiel),j.plafondAtteint && h("strong",null,T.plafond)),
           h(d.contexte.Grille,{jeu:j,nombre:j.nombre})))),
-      h("ol",{class:"req-messages",hidden:!d.messages},messages.length ? messages.map(m=>message(d,m)) : t.aucun)
+      h("ol",{class:"req-messages",hidden:panneau!=="messages"},messages.length ? messages.map(m=>message(d,m)) : t.aucun),
+      h("div",{class:"req-plan",hidden:panneau!=="plan"},plan(d))
     ];
   }
   function reglerPlafond(d,valeur) {
@@ -404,6 +514,7 @@ const LectureSQL={
         d.editeur.aller(0);
         d.drop=null;
         d.bilan=null;
+        d.plan=null;
         d.plafond="";
       } else {
         const texte=d.editeur.texte();
@@ -460,6 +571,7 @@ const LectureSQL={
         bouton(t.executer,()=>executer(d),"btn-principal",t.selection,bloque||d.incertain),
         bouton(t.executerSelection,()=>{ const {debut,fin}=d.editeur.selection(); if (fin>debut) executer(d); },"",t.selection,bloque||d.incertain||!d.selection),
         bouton(t.courante,()=>executer(d,true),"",t.sousCurseur,bloque||d.incertain)],
+        bouton(t.planEstime,()=>planifier(d),"",d.vue?t.planAideVue:t.planAide,bloque||d.incertain),
         d.occupe && bouton(t.arreter,()=>arreter(d),"btn-arreter",t.arreter,false),
         d.transaction && !d.incertain && [
           bouton(t.valider,()=>executer(d,false,"COMMIT")),
@@ -471,7 +583,7 @@ const LectureSQL={
       d.erreur && h("div",{role:"alert",class:"req-echec"},d.erreur),
       h("div",{class:"req-zones",style:{"--hauteur-sql":d.hauteur+"%"}},
         d.editeur.rendre(bloque),separateur(d),
-        h("div",{class:"req-sortie"},d.bilan ? resultats(d) : h("div",{class:"req-aide"},d.vue?t.aideVue:t.disposition))));
+        h("div",{class:"req-sortie"},d.bilan || d.plan ? resultats(d) : h("div",{class:"req-aide"},d.vue?t.aideVue:t.disposition))));
   }
 
   async function ouvrir(contexte,objet,{limite=1000,compter=false,script,vue=false,texte}={}) {

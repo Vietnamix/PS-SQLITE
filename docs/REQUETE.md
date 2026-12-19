@@ -36,7 +36,7 @@ La liste s’ouvre après un point ou dès deux caractères. **Ctrl+Espace** l�
 
 ### Historique des requêtes
 
-Chaque exécution d’une fenêtre SQL est notée : l’instruction réellement exécutée (texte entier, sélection ou instruction courante), la base, la date, la durée, le nombre de lignes lues ou la première erreur. Les validations et annulations de transaction le sont aussi. **Historique** dans la barre d’outils ouvre la liste, la plus récente en tête et limitée par défaut à la base active ; **Toutes les bases** élargit la liste, le champ de filtre cherche dans le texte SQL. **Ouvrir** ou un double-clic reprend la requête dans un nouvel onglet sans l’exécuter ; **Copier** la place dans le presse-papiers. **Vider l’historique** efface tout après confirmation.
+Chaque exécution d’une fenêtre SQL est notée : l’instruction réellement exécutée (texte entier, sélection ou instruction courante), la base, la date, la durée, le nombre de lignes lues ou la première erreur. Les validations et annulations de transaction le sont aussi ; le plan estimé (Ctrl+L), qui n’exécute rien, ne l’est pas. **Historique** dans la barre d’outils ouvre la liste, la plus récente en tête et limitée par défaut à la base active ; **Toutes les bases** élargit la liste, le champ de filtre cherche dans le texte SQL. **Ouvrir** ou un double-clic reprend la requête dans un nouvel onglet sans l’exécuter ; **Copier** la place dans le presse-papiers. **Vider l’historique** efface tout après confirmation.
 
 Le fichier est `%LOCALAPPDATA%\PS-SQLITE\historique.jsonl`, une ligne JSON par exécution, commun à toutes les instances. Il garde les 5 000 dernières entrées ; un texte de plus de 100 000 caractères y est tronqué. Il contient le texte SQL tel quel, valeurs littérales comprises : lancez le script avec `-SansHistorique` pour ne rien écrire. La variable d’environnement `PSSQLITE_HISTORIQUE` désigne un autre fichier, ce que font les essais automatiques et le banc.
 
@@ -54,6 +54,7 @@ L’onglet affiche le nom du fichier. Pour conserver un titre personnalisé, dou
 | **Exécuter la sélection** | Disponible sur une sélection non vide. Seul le fragment sélectionné est transmis, comme avec F5. |
 | **Instruction courante** ou Ctrl+Entrée | Exécute uniquement l’instruction sous le curseur. |
 | **Arrêter** | Interrompt le travail en cours sur la connexion de cet onglet. |
+| **Plan estimé** ou Ctrl+L | Affiche le [plan d’exécution estimé](#plan-dexécution-estimé) de la sélection, ou de tout le texte, sans rien exécuter. |
 
 L’indication près de F5 annonce la portée de l’exécution. Pendant le traitement, l’éditeur passe en lecture seule et une animation signale l’activité dans l’onglet et au-dessus des résultats, à côté du chronomètre. Pour redimensionner l’éditeur, faites glisser le séparateur ou placez-y le focus puis utilisez les flèches haut et bas, Début ou Fin. Chaque document conserve sa position. Les autres onglets restent utilisables. Le serveur prépare les instructions du lot dans l’ordre avec SQLite. Il s’arrête à la première erreur. Les instructions précédentes peuvent avoir modifié la base. Encadrez le lot avec une transaction explicite pour maîtriser sa validation.
 
@@ -75,6 +76,44 @@ Le découpage suit la règle de `sqlite3_complete` : chaînes, noms cités et co
 Le cahier des charges proposait de repérer les `DROP` par l’autorisateur de SQLite pendant la préparation. Ce repérage est fait ici par l’analyse des jetons de chaque instruction, avant tout envoi : préparer à l’avance les instructions d’un lot échoue dès que l’une dépend d’une précédente (une table créée puis supprimée dans le même lot). Les instructions portant sur plusieurs tables ne sont pas signalées.
 
 Après l’exécution d’un `CREATE`, d’un `DROP` ou d’un `ALTER`, l’explorateur est relu.
+
+### Plan d’exécution estimé
+
+**Plan estimé** ou Ctrl+L montre comment SQLite compte lire les tables, comme « Afficher le plan d’exécution estimé » de SSMS. La portée est celle de F5 : la sélection si elle n’est pas vide, sinon tout le texte. Dans l’onglet d’une vue, c’est le SELECT de la définition. Le résultat s’affiche dans l’onglet **Plan**, à côté de **Résultats** et **Messages**, et y reste jusqu’au plan suivant : F5 revient aux résultats sans l’effacer.
+
+Rien n’est exécuté. Pour chaque instruction, le serveur prépare seulement `EXPLAIN QUERY PLAN` suivi de l’instruction et lit les lignes décrivant le plan. Un `INSERT`, un `DELETE` ou un `DROP TABLE` passé au plan ne modifie donc rien. C’est pourquoi le plan ne passe pas par la [confirmation des instructions destructrices](#confirmation-des-instructions-destructrices) et n’est pas noté dans l’historique. Il utilise la connexion de l’onglet : une transaction ouverte, les tables créées dans cette transaction et les tables temporaires de l’onglet sont prises en compte. Le mode lecture seule et l’autorisateur restent appliqués : `ATTACH` est refusé comme à l’exécution.
+
+Chaque instruction a son bloc : un extrait numéroté, puis son arbre, construit par les colonnes `id` et `parent` de SQLite. Le triangle devant une étape qui en contient d’autres la replie ou la déplie. Chaque étape porte un badge et une couleur selon sa catégorie ; la légende en tête de l’onglet et l’infobulle de chaque étape en rappellent le sens.
+
+| Badge | Couleur | Catégorie | Repère dans le texte de SQLite |
+| --- | --- | --- | --- |
+| **SCAN** | orange (alerte) | Parcours complet de la table ou de l’index, ligne par ligne | commence par `SCAN`, sauf `SCAN CONSTANT ROW` |
+| **SEARCH** | vert | Accès direct par un index ou par la clé primaire | commence par `SEARCH` |
+| **TEMP B-TREE** | bleu | Tri ou regroupement temporaire (ORDER BY, GROUP BY, DISTINCT, UNION) | contient `TEMP B-TREE` |
+| **AUTOMATIC INDEX** | rouge, trait épais (alerte forte) | Index temporaire construit à chaque exécution faute d’index permanent | contient `AUTOMATIC` puis `INDEX`, prioritaire sur `SEARCH` |
+| **ÉTAPE** | neutre | Structure du plan : CO-ROUTINE, MATERIALIZE, SUBQUERY, COMPOUND, MULTI-INDEX OR, BLOOM FILTER, SCAN CONSTANT ROW… | tout le reste |
+
+La couleur n’est jamais le seul repère : le badge écrit la catégorie. Un **AUTOMATIC INDEX** signale presque toujours un index permanent à créer ; un **SCAN** est normal sur une petite table ou quand toutes les lignes sont utiles.
+
+Une instruction qui échoue n’arrête pas le plan des suivantes. Son bloc affiche l’erreur de SQLite ; un clic ramène au caractère signalé, ou au nom cité pour « no such table ». C’est le cas d’une instruction qui dépend d’une précédente du même texte : `CREATE TABLE t(x); SELECT * FROM t;` donne « no such table: t » pour le SELECT, puisque le CREATE n’a pas été exécuté. Exécutez d’abord les instructions de création, puis demandez le plan.
+
+Certaines instructions n’ont pas de plan et le disent :
+- `BEGIN`, `COMMIT`, `CREATE`, `DROP`, `INSERT … VALUES`, `VACUUM`… ne lisent aucune table ;
+- `PRAGMA` n’est jamais préparé, même sous `EXPLAIN` : certains, comme `foreign_keys`, agissent dès leur préparation.
+
+Un `EXPLAIN` ou `EXPLAIN QUERY PLAN` déjà écrit devant l’instruction est retiré : le plan est celui de l’instruction qui suit.
+
+#### SQLite antérieure à 3.24
+
+Avant 3.24, `EXPLAIN QUERY PLAN` rend les colonnes `selectid`, `order`, `from` et `detail`, sans `id` ni `parent`. Le serveur lit les colonnes par leur nom et repère ce format. L’onglet Plan affiche alors une liste à plat, dans l’ordre de SQLite, avec les valeurs `selectid`, `order` et `from` de chaque étape et la même mise en couleur (`SCAN TABLE`, `SEARCH TABLE` et `EXECUTE CORRELATED SCALAR SUBQUERY` y sont reconnus). Windows 10 fournit parfois une 3.23 : ce repli n’a été vérifié qu’avec des lignes d’essai, faute d’une telle DLL sur le poste de développement. La simulation `PSSQLITE_SIMULER_VERSION` ne change pas le format rendu par le moteur réel.
+
+#### Limites
+
+- Le plan est celui que SQLite choisit maintenant, avec les statistiques présentes (`ANALYZE`) : il peut changer quand les données ou les index changent. Aucun coût ni nombre de lignes estimé n’est fourni par SQLite.
+- Les paramètres (`?`, `:nom`) restent non liés : le plan est celui d’une valeur inconnue.
+- Le corps d’un déclencheur n’apparaît pas dans le plan de l’instruction qui le déclenche. Les contrôles et actions des clés étrangères y figurent : un `DELETE FROM commandes` montre aussi la recherche dans `lignes_commande`.
+- Au plus 1 000 instructions et 10 000 étapes par instruction ; l’extrait d’une instruction est limité à 1 000 caractères.
+- Le rendu est l’arbre HTML indenté prévu au MVP par la décision D-16 ; le graphe SVG à la manière de SSMS est prévu en V2.
 
 ### Choisir et copier des résultats
 

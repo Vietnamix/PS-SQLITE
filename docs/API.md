@@ -169,6 +169,7 @@ Les routes du module `requete` reçoivent des POST JSON authentifiés. Le champ 
 | `enregistrer` | `{id, onglet, chemin, texte}`, éventuellement `remplacer:true` | `{chemin, nom}` avec `confirmer:true` si la destination existe et reste à confirmer |
 | `objet` | `{id, type, nom, action, argument?, accord?}` | Script, définition, sélection ou confirmation selon [l’action](#actions-sur-les-objets) |
 | `vue` | `{id, nom, sql}` ou `{id, nom, ancien}`, éventuellement `version` | `{confirmer:false}` en cas de succès ou `{confirmer:true, version, dependances}` |
+| `plan` | `{id, onglet, sql}` | `{instructions, transaction, acces, dureeMs}` : [plan d’exécution estimé](#plan-dexécution-estimé) de chaque instruction, sans exécution ni historique |
 | `etat` | `{id, onglet}` | `{transaction, acces}` sur le thread propriétaire |
 | `interrompre` | `{id, onglet}` | `{interrompu}` pour le travail en cours |
 | `fermer` | `{id, onglet}` | `{}` après libération. Une transaction non validée est annulée. |
@@ -193,6 +194,30 @@ La réponse HTTP segmentée de type `application/x-ndjson` contient un objet JSO
 - Les paquets contiennent au plus 512 lignes. Une taille de 262 144 caractères ou une durée de 80 ms peut déclencher un envoi plus tôt, après lecture d’une ligne. Les jeux sont numérotés à partir de zéro. Un jeu vide figure uniquement dans le bilan terminal.
 - Le bilan fournit les totaux des jeux terminés et les messages des instructions. Conservez les lignes des paquets. Une interruption peut laisser un jeu partiel absent du bilan. Un flux sans bilan est incomplet. Interrogez `etat` avant de décider de la suite.
 - La lecture s’effectue sur le thread SQLite. Quatre paquets au maximum peuvent attendre l’écriture HTTP. La limite de 32 Mio de caractères est contrôlée par lot. La limite globale du format JSON historique reste inchangée. À la fin, à l’arrêt ou en cas d’erreur, SQLite finalise l’instruction. Cette finalisation ne valide pas une transaction explicite. Pour relancer, demandez `interrompre` et attendez la fin du flux précédent.
+
+### Plan d’exécution estimé
+
+`POST /api/modules/requete/plan` reçoit `{id, onglet, sql}`. Pour une sélection, envoyez seulement le fragment : les positions retournées lui sont relatives. Le travail passe par la file et le thread de l’onglet, comme `executer` : même connexion, même transaction, mêmes tables temporaires. `interrompre` l’arrête.
+
+Le serveur découpe le texte comme `sqlite3_prepare_v2` et son reste. Pour chaque instruction, il prépare `EXPLAIN QUERY PLAN` suivi de l’instruction, lit ses lignes et la finalise. L’instruction elle-même n’est jamais exécutée et rien n’est écrit dans l’historique. Si la préparation échoue, la fin de l’instruction est cherchée par `sqlite3_complete` et le plan continue avec la suivante. Un `PRAGMA`, même précédé de `EXPLAIN`, n’est jamais préparé. Un `EXPLAIN` ou `EXPLAIN QUERY PLAN` déjà écrit est ignoré. L’autorisateur et la lecture seule de la connexion s’appliquent.
+
+Exemple de réponse, avec une durée illustrative
+
+```json
+{"instructions":[
+  {"debut":0,"fin":18,"texte":"CREATE TABLE c(q);","sansPlan":"vide"},
+  {"debut":19,"fin":35,"texte":"SELECT * FROM c;","erreur":"no such table: c","code":1,"codeEtendu":1,"position":-1},
+  {"debut":36,"fin":62,"texte":"SELECT * FROM a ORDER BY y","format":"arbre","lignes":[
+    {"id":3,"parent":0,"detail":"SCAN a"},
+    {"id":10,"parent":0,"detail":"USE TEMP B-TREE FOR ORDER BY"}]}
+],"transaction":false,"acces":0,"dureeMs":1}
+```
+
+- `debut` et `fin` (exclue) sont en unités UTF-16 dans le texte reçu. `texte` reprend l’instruction, au plus 1 000 unités, avec `tronque:true` au-delà.
+- `format` vaut `arbre` quand SQLite fournit les colonnes `id` et `parent` (3.24 et suivantes) : `parent` 0 désigne la racine. Il vaut `plat` avant 3.24 : chaque ligne contient alors `selectid`, `order`, `from` et `detail`, sans lien de parenté. Les colonnes sont lues par leur nom.
+- `sansPlan` vaut `pragma` pour un PRAGMA non préparé, `vide` pour une instruction dont le plan ne contient aucune ligne (`BEGIN`, `CREATE`, `INSERT … VALUES`…).
+- Une erreur ajoute `erreur`, `code`, `codeEtendu` et `position` dans le texte reçu, ou -1. Elle ne concerne que son instruction et la réponse reste en statut 200.
+- Au plus 1 000 instructions (`instructionsTronquees:true` au-delà) et 10 000 lignes par instruction (`lignesTronquees:true`). Un texte vide ou non textuel donne 400, une base ou un onglet absents 404, une interruption une erreur de code 9.
 
 ### Fichiers et vues
 
