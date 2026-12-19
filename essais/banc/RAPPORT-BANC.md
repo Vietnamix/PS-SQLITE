@@ -1,16 +1,16 @@
 ﻿# Banc de test des lectures de PS-SQLITE
 
-- Script : `D:\Dev\PS-SQLITE\code\dist\PS-SQLITE.ps1`, SHA-256 `0A2EEDBD84FCC510956B23FACE7B12584B2A1B5CD5E62FC1142A70252CB82538`
+- Script : `D:\Dev\PS-SQLITE\code\dist\PS-SQLITE.ps1`, SHA-256 `8FDAC3A157A14A96E202A78A1BE07D12F7928BA240A7C2AFF26C65464FD703A8`
 - Corpus : `D:\Dev\PS-SQLITE\code\.travail\banc\corpus`
-- Du 19/12/2026 00:59 au 19/12/2026 01:01
+- Du 19/12/2026 01:36 au 19/12/2026 01:38
 
 ## Synthèse
 
 | Configuration | SQLite vue | Cas | OK | Attendu en erreur | KO | Durée | Mémoire de pointe |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 5.1 | 3.43.2 | 443 | 427 | 16 | 0 | 37 s | 208 Mo |
-| 7 | 3.43.2 | 443 | 427 | 16 | 0 | 29 s | 290 Mo |
-| sim-3.29.0 | 3.29.0 (simulée, réelle 3.43.2) | 443 | 427 | 16 | 0 | 35 s | 207 Mo |
+| 5.1 | 3.43.2 | 443 | 427 | 16 | 0 | 42 s | 209 Mo |
+| 7 | 3.43.2 | 443 | 427 | 16 | 0 | 34 s | 293 Mo |
+| sim-3.29.0 | 3.29.0 (simulée, réelle 3.43.2) | 443 | 427 | 16 | 0 | 38 s | 217 Mo |
 
 ## Matrice bases x actions (5.1)
 
