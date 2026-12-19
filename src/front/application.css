@@ -79,7 +79,15 @@
   .barre-haut .centre, .barre-etat .chemin { display:none; }
   .barre-outils,.barre-etat { overflow-x:auto; }
 }
-.picto { display:inline-flex; flex:none; } .grille-hote { display:flex; flex:1; min-height:0; } .picto[data-nom="cle-primaire"] {color:var(--ic-cle);}
+.picto { display:inline-flex; flex:none; } .grille-hote { display:flex; flex:1; min-height:0; position:relative; }
+/* Grille en lecture : sélection de cellules et copie. */
+.grille-lecture .grille td, .grille-lecture .grille thead th { user-select:none; cursor:cell; }
+.grille-lecture .grille thead th, .grille-lecture .grille td.num { cursor:pointer; }
+.grille-lecture .grille td.num.choisie { color:var(--texte); background:var(--fond-actif) !important; }
+.grille-annonce { position:absolute; right:var(--e-4); bottom:var(--e-4); z-index:5; padding:var(--e-1) var(--e-3);
+  background:var(--texte); color:var(--fond-surface); border-radius:var(--r-2); box-shadow:var(--ombre-2);
+  font:var(--t-12)/1.6 var(--police-ui); pointer-events:none; }
+.grille-annonce[hidden] { display:none; } .picto[data-nom="cle-primaire"] {color:var(--ic-cle);}
 
 .barre-outils { overflow-x:auto; scrollbar-width:thin; }
 .onglet-selection { min-width:0; }

@@ -247,6 +247,8 @@ function afficherMenu(e,actions) {
   placerMenu(element,e.clientX || limites.left,e.clientY || limites.bottom);
   boutonsMenu(element)[0]?.focus();
 }
+// Menu contextuel d'un composant hors module (la grille) : mêmes styles, clavier et fermeture.
+globalThis.PSMenu={afficher:(e,actions)=>afficherMenu(e,actions.map(a=>({a,contexte:null})))};
 function sousMenu(item,bouton,focus) {
   if (menu.parent!==bouton) {
     menu.declencheur=item;

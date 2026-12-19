@@ -38,5 +38,9 @@ const T = {
   virtuelles: "Tables virtuelles", systeme: "Tables système", auxiliaires: "Tables auxiliaires",
   index: "Index", trigger: "Déclencheur", declencheurs: "Déclencheurs", cles: "Clés", contraintes: "Contraintes",
   filtrer: "Filtrer les objets", chargement: "Chargement…", generee: "générée", partiel: "partiel",
-  automatique: "automatique", deplier: "Déplier ou replier"
+  automatique: "automatique", deplier: "Déplier ou replier",
+  copier: "Copier", copierEntetes: "Copier avec les en-têtes", toutSelectionner: "Tout sélectionner",
+  colonne: "colonne", colonnesMinuscule: "colonnes", copiees: "copiées", copieesEntetes: "copiées avec les en-têtes",
+  copieTropGrande: "Sélection trop grande pour le presse-papiers : 2 000 000 cellules au plus.",
+  copieRefusee: "Le navigateur a refusé l’accès au presse-papiers."
 };

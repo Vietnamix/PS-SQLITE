@@ -14,6 +14,31 @@ class Grille extends preact.Component {
   render() { return preact.h("div", {class:"grille-hote"}); }
 }
 
+// Texte d'une plage pour le presse-papiers : tabulations entre colonnes, CRLF entre lignes,
+// NULL pour la valeur nulle et 0x… pour un BLOB. Une valeur qui contient une tabulation ou un saut
+// de ligne, ou qui commence par un guillemet, est citée comme le fait Excel.
+function texteGrille(colonnes, lignes, {l1, l2, c1, c2}, entetes = false) {
+  const citer = s => /[\t\r\n]/.test(s) || s.startsWith('"') ? '"' + s.replace(/"/g, '""') + '"' : s;
+  const valeur = v => {
+    if (v === null || v === undefined) return "NULL";
+    if (typeof v === "object") {
+      const octets = atob(v.base64 || "");
+      const hex = new Array(octets.length);
+      for (let k = 0; k < octets.length; k++) hex[k] = octets.charCodeAt(k).toString(16).padStart(2, "0");
+      return "0x" + hex.join("").toUpperCase();
+    }
+    return citer(String(v));
+  };
+  const sortie = [];
+  if (entetes) sortie.push(colonnes.slice(c1, c2 + 1).map(citer).join("\t"));
+  for (let l = l1; l <= l2; l++) {
+    const champs = [];
+    for (let c = c1; c <= c2; c++) champs.push(valeur(lignes[l][c]));
+    sortie.push(champs.join("\t"));
+  }
+  return sortie.join("\r\n");
+}
+
 function creerGrille({colonnes, lignes}, edition) {
   const conteneur = document.createElement("div");
   conteneur.className = "grille-conteneur";
@@ -41,6 +66,8 @@ function creerGrille({colonnes, lignes}, edition) {
     entete.append(th);
     groupe.append(document.createElement("col"));
     ajuster(i,largeurs[i]);
+    // Grille en lecture : clic sur l'en-tête pour choisir la colonne, sur le coin pour tout.
+    th.onmousedown = e => { if (e.target === th) choix?.entete(i-1, e); };
     if (!i) { th.className = "num"; return; }
     const prise = document.createElement("span");
     prise.title = T.redimensionner;
@@ -67,6 +94,7 @@ function creerGrille({colonnes, lignes}, edition) {
     afficher();
   }) : null;
   let precedent = "";
+  const choix = controle ? null : choisirCellules();
   function afficher() {
     const premiere = Math.floor(conteneur.scrollTop/hauteur);
     const debut = Math.max(0,premiere-6);
@@ -82,11 +110,13 @@ function creerGrille({colonnes, lignes}, edition) {
       numero.className = "num";
       numero.textContent = i+1;
       controle?.ligne(r, numero, i);
+      choix?.ligne(numero, i);
       let j = 0;
       for (const valeur of lignes[i]) {
+        const k = j++;
         const c = r.insertCell();
         if (controle && valeur === undefined) {
-          c.textContent = edition.defaut(j);
+          c.textContent = edition.defaut(k);
         } else if (valeur === null) {
           c.className = "null";
           c.textContent = T.nul;
@@ -98,16 +128,150 @@ function creerGrille({colonnes, lignes}, edition) {
           c.textContent = valeur;
         }
         c.title = c.textContent;
-        controle?.cellule(c,i,j++);
+        controle?.cellule(c,i,k);
+        choix?.cellule(c,i,k);
       }
     }
     espace(lignes.length-fin);
   }
+
+  // Sélection de cellules d'une grille en lecture : clic, Maj+clic, glisser, flèches avec ou sans
+  // Maj, Ctrl+A ; copie par Ctrl+C, avec les en-têtes par Ctrl+Maj+C ou le menu contextuel.
+  function choisirCellules() {
+    let actif = null, ancre = null, glisse = false, annonce = null, minuterie = 0;
+    const n = colonnes.length, derniere = () => lignes.length-1;
+    conteneur.className += " grille-lecture";
+    const plage = () => actif && {l1:Math.min(ancre.l,actif.l), l2:Math.max(ancre.l,actif.l),
+      c1:Math.min(ancre.c,actif.c), c2:Math.max(ancre.c,actif.c)};
+    const dedans = (p,l,c) => p && l >= p.l1 && l <= p.l2 && (c === undefined || c >= p.c1 && c <= p.c2);
+    const rafraichir = () => { precedent = ""; afficher(); };
+    const prendreFocus = () => conteneur.focus({preventScroll:true});
+    // Place la cellule active ; etendre garde l'ancre, depuis impose une nouvelle ancre.
+    function choisir(l, c, etendre = false, depuis = null, montrer = true) {
+      if (!lignes.length || !n) return;
+      actif = {l:Math.max(0,Math.min(l,derniere())), c:Math.max(0,Math.min(c,n-1))};
+      if (depuis) ancre = depuis;
+      else if (!etendre || !ancre) ancre = {...actif};
+      if (montrer) montrerActive();
+      rafraichir();
+    }
+    function toutChoisir() { choisir(derniere(), n-1, false, {l:0, c:0}, false); }
+    // En-tête et colonne des numéros restent collés : la cellule active doit rester hors d'eux.
+    function montrerActive() {
+      const haut = conteneur.scrollTop, visible = conteneur.clientHeight-hauteur;
+      if (actif.l*hauteur < haut) conteneur.scrollTop = actif.l*hauteur;
+      else if ((actif.l+1)*hauteur > haut+visible) conteneur.scrollTop = (actif.l+1)*hauteur-visible;
+      let gauche = 0;
+      for (let k = 0; k <= actif.c; k++) gauche += largeurs[k];
+      const droite = gauche+largeurs[actif.c+1];
+      if (gauche < conteneur.scrollLeft+largeurs[0]) conteneur.scrollLeft = gauche-largeurs[0];
+      else if (droite > conteneur.scrollLeft+conteneur.clientWidth) conteneur.scrollLeft = droite-conteneur.clientWidth;
+    }
+    function annoncer(texte) {
+      const hote = conteneur.parentNode;
+      if (!hote) return;
+      if (!annonce) {
+        annonce = document.createElement("div");
+        annonce.className = "grille-annonce";
+        annonce.setAttribute("role","status");
+      }
+      if (annonce.parentNode !== hote) hote.append(annonce);
+      annonce.textContent = texte;
+      annonce.hidden = false;
+      clearTimeout(minuterie);
+      minuterie = setTimeout(() => { annonce.hidden = true; }, 2500);
+    }
+    function copier(entetes) {
+      const p = plage();
+      if (!p) return;
+      const nl = p.l2-p.l1+1, nc = p.c2-p.c1+1;
+      if (nl*nc > 2000000) return annoncer(T.copieTropGrande);
+      const texte = texteGrille(colonnes, lignes, p, entetes);
+      const bilan = nl.toLocaleString("fr-FR")+" "+(nl === 1 ? T.ligne : T.lignes)+" × "+nc.toLocaleString("fr-FR")+" "+
+        (nc === 1 ? T.colonne : T.colonnesMinuscule)+" "+(entetes ? T.copieesEntetes : T.copiees);
+      // L'événement copy, déclenché par le geste de l'utilisateur, écrit sans demander d'autorisation.
+      let fait = false;
+      const ecouteur = e => { e.clipboardData.setData("text/plain", texte); e.preventDefault(); fait = true; };
+      document.addEventListener("copy", ecouteur, true);
+      try { document.execCommand("copy"); } catch (e) { fait = false; }
+      finally { document.removeEventListener?.("copy", ecouteur, true); }
+      if (fait) return annoncer(bilan);
+      if (!navigator.clipboard) return annoncer(T.copieRefusee);
+      navigator.clipboard.writeText(texte).then(() => annoncer(bilan), () => annoncer(T.copieRefusee));
+    }
+    // Le glisser ne s'étend que bouton gauche enfoncé (e.buttons) : relâcher hors de la grille suffit.
+    conteneur.addEventListener("keydown", e => {
+      if (e.isComposing || e.altKey || e.metaKey) return;
+      const t = e.key, ctrl = e.ctrlKey, lettre = t?.length === 1 ? t.toLowerCase() : "";
+      if (ctrl && (lettre === "c" || e.code === "KeyC")) copier(e.shiftKey);
+      else if (ctrl && !e.shiftKey && (lettre === "a" || e.code === "KeyA")) toutChoisir();
+      else if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","PageUp","PageDown","Home","End"].includes(t)) {
+        if (!actif) choisir(Math.floor(conteneur.scrollTop/hauteur), 0);
+        else {
+          const page = Math.max(1, Math.floor(conteneur.clientHeight/hauteur)-2);
+          let {l, c} = actif;
+          if (t === "ArrowUp") l = ctrl ? 0 : l-1;
+          else if (t === "ArrowDown") l = ctrl ? derniere() : l+1;
+          else if (t === "ArrowLeft") c = ctrl ? 0 : c-1;
+          else if (t === "ArrowRight") c = ctrl ? n-1 : c+1;
+          else if (t === "PageUp") l -= page;
+          else if (t === "PageDown") l += page;
+          else if (t === "Home") { c = 0; if (ctrl) l = 0; }
+          else { c = n-1; if (ctrl) l = derniere(); }
+          choisir(l, c, e.shiftKey);
+        }
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    conteneur.addEventListener("contextmenu", e => {
+      if (!actif || !globalThis.PSMenu) return;
+      PSMenu.afficher(e, [
+        {libelle:T.copier+" (Ctrl+C)", icone:"copier", groupe:1, executer:() => copier(false)},
+        {libelle:T.copierEntetes+" (Ctrl+Maj+C)", icone:"copier", groupe:1, executer:() => copier(true)},
+        {libelle:T.toutSelectionner+" (Ctrl+A)", icone:"grille", groupe:2, executer:toutChoisir}]);
+    });
+    return {
+      ligne(num, l) {
+        if (dedans(plage(), l)) num.className += " choisie";
+        num.onmousedown = e => {
+          if (e.button) return;
+          e.preventDefault();
+          prendreFocus();
+          choisir(l, n-1, false, {l:e.shiftKey && ancre ? ancre.l : l, c:0});
+          glisse = "ligne";
+        };
+        num.onmouseover = e => { if (glisse === "ligne" && e.buttons & 1) choisir(l, n-1, true); };
+      },
+      cellule(c, l, k) {
+        const p = plage();
+        if (dedans(p, l, k)) c.className += (c.className ? " " : "")+(l === actif.l && k === actif.c ? "sel" : "plage");
+        c.onmousedown = e => {
+          // Le clic droit dans la sélection la garde pour le menu contextuel.
+          if (e.button === 2 && dedans(plage(), l, k) || e.button && e.button !== 2) return;
+          e.preventDefault();
+          prendreFocus();
+          choisir(l, k, e.shiftKey && !e.button);
+          glisse = e.button ? false : "cellule";
+        };
+        c.onmouseover = e => { if (glisse === "cellule" && e.buttons & 1) choisir(l, k, true); };
+      },
+      entete(k, e) {
+        if (e.button || !lignes.length) return;
+        e.preventDefault();
+        prendreFocus();
+        if (k < 0) return toutChoisir();
+        choisir(derniere(), k, false, {l:0, c:e.shiftKey && ancre ? ancre.c : k}, false);
+      },
+      liberer() { if (minuterie) clearTimeout(minuterie); }
+    };
+  }
+
   conteneur.onscroll = afficher;
   const observateur = new ResizeObserver(afficher);
   observateur.observe(conteneur);
   afficher();
-  return {element:conteneur, afficher, liberer:() => { observateur.disconnect(); controle?.liberer(); }};
+  return {element:conteneur, afficher, liberer:() => { observateur.disconnect(); controle?.liberer(); choix?.liberer(); }};
 }
 
 // Option explicite. Le document conserve les valeurs et décide si une ligne peut être quittée.

@@ -59,11 +59,23 @@ async function verifier() {
   const Grille = lire("Grille");
   const lecture = lire("creerGrille")({colonnes:["x"],lignes:[[{base64:"AKv/"}]]});
   const corps = zone=>zone.children[0].children[2];
-  assert.equal(lecture.element.onkeydown,undefined);
   assert.equal(corps(lecture.element).children[0].children[1].textContent,"BLOB (3 octets)");
+  // Grille en lecture : le clavier choisit des cellules pour la copie, sans jamais ouvrir de saisie.
+  const presser = (zone,key)=>zone.onkeydown({key,preventDefault(){},stopPropagation(){}});
+  presser(lecture.element,"ArrowDown");
+  presser(lecture.element,"a");
+  presser(lecture.element,"F2");
+  assert.equal(corps(lecture.element).children[0].children[1].className,"blob sel");
+  assert.equal(corps(lecture.element).children[0].children[1].children.length,0);
   lecture.liberer();
-  const protegee = lire("creerGrille")({colonnes:["x"],lignes:[["a"]]},{lectureSeule:true});
-  assert.equal(protegee.element.onkeydown,undefined);
+  const droits = {lectureSeule:true};
+  const protegee = lire("creerGrille")({colonnes:["x"],lignes:[["a"]]},droits);
+  presser(protegee.element,"ArrowDown");
+  presser(protegee.element,"b");
+  presser(protegee.element,"F2");
+  assert.equal(droits.commandes,undefined);
+  assert.equal(corps(protegee.element).children[0].children[1].children.length,0);
+  assert.equal(corps(protegee.element).children[0].children[1].textContent,"a");
   protegee.liberer();
   const definition = lire("PSModules.modules()[0][1]");
   const menu = definition.menuContextuel[0];
