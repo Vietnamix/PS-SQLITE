@@ -156,6 +156,79 @@ const EditeurSQL=(()=>{
     return {debut,fin:position,prefixe,qualifie:!!qualifiant,elements:retenus};
   }
 
+  // ---------------------------------------------------------------- Outils d'édition (fonctions pures)
+  const lettreMot="[\\p{L}\\p{N}_$]";
+  // Expression de recherche ; une expression invalide est renvoyée comme Error.
+  function expression(motif,{casse=false,mot=false,regex=false}={}) {
+    if (!motif) return null;
+    let source=regex ? motif : motif.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+    if (mot) source="(?<!"+lettreMot+")(?:"+source+")(?!"+lettreMot+")";
+    try { return new RegExp(source,"gu"+(casse?"":"i")); } catch (e) { return e; }
+  }
+  // Occurrences sans chevauchement, plafonnées ; une correspondance vide est ignorée.
+  function occurrences(texte,motif,options={}) {
+    const re=expression(motif,options);
+    if (re instanceof Error) return {liste:[],erreur:re.message};
+    const liste=[];
+    if (re) for (const m of texte.matchAll(re)) {
+      if (m[0].length) liste.push({debut:m.index,fin:m.index+m[0].length});
+      if (liste.length>=100000) break;
+    }
+    return {liste};
+  }
+  // Texte de remplacement d'une occurrence : $1, $2… en mode expression régulière.
+  function remplacement(extrait,motif,valeur,options={}) {
+    if (!options.regex) return valeur;
+    const re=expression(motif,{...options,mot:false});
+    return re && !(re instanceof Error) ? extrait.replace(new RegExp(re.source,re.flags.replace("g","")),valeur) : valeur;
+  }
+  function remplacerTout(texte,motif,valeur,options={}) {
+    const {liste}=occurrences(texte,motif,options);
+    let resultat="",depuis=0;
+    for (const o of liste) {
+      resultat+=texte.slice(depuis,o.debut)+remplacement(texte.slice(o.debut,o.fin),motif,valeur,options);
+      depuis=o.fin;
+    }
+    return {texte:resultat+texte.slice(depuis),nombre:liste.length};
+  }
+  // Lignes touchées par la sélection ; une sélection qui finit en début de ligne n'inclut pas celle-ci.
+  function plageLignes(texte,debut,fin) {
+    const a=texte.lastIndexOf("\n",debut-1)+1;
+    const b=fin>debut && texte[fin-1]==="\n" ? fin-1 : fin;
+    const z=texte.indexOf("\n",Math.max(a,b));
+    return {a,z:z<0?texte.length:z};
+  }
+  function transformerLignes(texte,debut,fin,transformer) {
+    const {a,z}=plageLignes(texte,debut,fin);
+    const insertion=transformer(texte.slice(a,z).split("\n")).join("\n");
+    return {a,z,insertion,texte:texte.slice(0,a)+insertion+texte.slice(z)};
+  }
+  // Comme SSMS : « -- » au retrait commun des lignes non vides, retiré avec un éventuel espace.
+  function commenter(texte,debut,fin,retirer=false) {
+    return transformerLignes(texte,debut,fin,lignes=>{
+      if (retirer) return lignes.map(l=>l.replace(/^(\s*)-- ?/,"$1"));
+      const pleines=lignes.filter(l=>l.trim());
+      if (!pleines.length) return lignes;
+      const marge=Math.min(...pleines.map(l=>l.match(/^\s*/)[0].length));
+      return lignes.map(l=>l.trim() ? l.slice(0,marge)+"-- "+l.slice(marge) : l);
+    });
+  }
+  const commentees=(texte,debut,fin)=>{
+    const {a,z}=plageLignes(texte,debut,fin);
+    const pleines=texte.slice(a,z).split("\n").filter(l=>l.trim());
+    return pleines.length>0 && pleines.every(l=>/^\s*--/.test(l));
+  };
+  function indenter(texte,debut,fin,retirer=false) {
+    return transformerLignes(texte,debut,fin,lignes=>retirer ?
+      lignes.map(l=>l.replace(/^(\t| {1,4})/,"")) : lignes.map(l=>l.length ? "\t"+l : l));
+  }
+  const positionLigne=(texte,n)=>{
+    let p=0;
+    for (let i=1;i<n;i++) { const s=texte.indexOf("\n",p); if (s<0) break; p=s+1; }
+    return p;
+  };
+  const outils={expression,occurrences,remplacement,remplacerTout,plageLignes,commenter,commentees,indenter,positionLigne};
+
   // Pour les courts extraits, conserver la sélection native du texte affiché.
   function extrait(texte,premiere=1) {
     let etat="";
@@ -168,16 +241,32 @@ const EditeurSQL=(()=>{
   }
   function creerEditeur(initial="",changer=()=>{},options={}) {
     let zone,miroir,numeros,observateur,texte=initial.replace(/\r\n?/g,"\n");
-    let lignes=[],etats=[""],dernierDebut=0,derniereFin=0;
+    let lignes=[],etats=[""],departs=[0],dernierDebut=0,derniereFin=0;
+    // Plages surlignées dans le miroir : occurrences, occurrence courante, erreur.
+    let trouvees=[],courante=null,erreurMarquee=null;
+    const recherche={mode:null,motif:"",valeur:"",casse:false,mot:false,regex:false,erreur:"",info:""};
+    let barre=null,accord=0;
     function indexer() {
       const suite=texte.split("\n");
       let i=0;
       while (i<suite.length && suite[i]===lignes[i]) i++;
       etats.length=Math.min(etats.length,i+1);
       lignes=suite;
+      departs=new Array(lignes.length);
+      for (let k=0,p=0;k<lignes.length;k++) { departs[k]=p; p+=lignes[k].length+1; }
       zone?.parentNode?.parentNode?.style.setProperty("--chiffres",Math.max(3,String(lignes.length).length));
     }
     indexer();
+    // Marques qui recoupent [a, z), triées ; recherche dichotomique dans les occurrences.
+    function marquesEntre(a,z) {
+      const liste=[];
+      let g=0,d=trouvees.length;
+      while (g<d) { const m=(g+d)>>1; if (trouvees[m].fin<=a) g=m+1; else d=m; }
+      for (let k=g;k<trouvees.length && trouvees[k].debut<z;k++) liste.push({...trouvees[k],classe:"sql-occurrence"});
+      if (courante && courante.fin>a && courante.debut<z) liste.push({...courante,classe:"sql-trouve"});
+      if (erreurMarquee && erreurMarquee.fin>a && erreurMarquee.debut<z) liste.push({...erreurMarquee,classe:"sql-erreur-trait"});
+      return liste;
+    }
     function peindre() {
       if (!zone || !miroir || !numeros) return;
       const hauteur=parseFloat(getComputedStyle(zone).lineHeight)||21;
@@ -191,11 +280,23 @@ const EditeurSQL=(()=>{
       for (let i=etats.length-1;i<debut;i++) etats[i+1]=analyser(lignes[i],etats[i]);
       for (let i=debut;i<fin;i++) {
         const ligne=document.createElement("div");
+        const origine=departs[i]||0;
+        const marques=marquesEntre(origine,origine+lignes[i].length+1);
+        let colonne=0;
         etats[i+1]=analyser(lignes[i],etats[i],(classe,texte)=>{
-          const jeton=document.createElement("span");
-          jeton.className="sql-"+classe;
-          jeton.textContent=texte;
-          ligne.append(jeton);
+          // Découper le jeton aux limites des marques qui le recoupent.
+          const coupes=[0,texte.length];
+          for (const m of marques) for (const x of [m.debut-origine-colonne,m.fin-origine-colonne]) if (x>0 && x<texte.length) coupes.push(x);
+          coupes.sort((x,y)=>x-y);
+          for (let k=0;k+1<coupes.length;k++) {
+            if (coupes[k]===coupes[k+1]) continue;
+            const p=origine+colonne+coupes[k];
+            const jeton=document.createElement("span");
+            jeton.className=["sql-"+classe,...marques.filter(m=>m.debut<=p && p<m.fin).map(m=>m.classe)].join(" ");
+            jeton.textContent=texte.slice(coupes[k],coupes[k+1]);
+            ligne.append(jeton);
+          }
+          colonne+=texte.length;
         });
         enfants.push(ligne);
       }
@@ -219,12 +320,230 @@ const EditeurSQL=(()=>{
       options.selection?.({debut,fin});
     }
     function definir(valeur) {
+      const ancien=texte;
       texte=valeur.replace(/\r\n?/g,"\n");
       if (zone && zone.value!==texte) zone.value=texte;
+      // Un texte modifié rend caduques la position d'erreur et les occurrences.
+      if (texte!==ancien) { erreurMarquee=null; if (recherche.mode) { recherche.info=""; actualiserOccurrences(); } }
       indexer();
       peindre();
       suivre();
     }
+    // ---------------------------------------------------------------- Modifications du texte
+    // Remplace [a, z) en gardant l'annulation native (insertText), puis place la sélection.
+    function remplacerPlage(a,z,valeur,selDebut=a,selFin=a+valeur.length) {
+      if (!zone || zone.readOnly) return false;
+      zone.focus();
+      zone.setSelectionRange(a,z);
+      insertion=true;
+      let fait=false;
+      try { fait=!!document.execCommand?.("insertText",false,valeur); } catch (e) { fait=false; } finally { insertion=false; }
+      if (!fait) zone.setRangeText(valeur,a,z,"end");
+      if (!fait || zone.value!==texte) { definir(zone.value); changer(); }
+      zone.setSelectionRange(selDebut,selFin);
+      suivre();
+      return true;
+    }
+    function transformer(r) { return remplacerPlage(r.a,r.z,r.insertion,r.a,r.a+r.insertion.length); }
+    function basculerCommentaire(retirer) {
+      const {debut,fin}=selection();
+      transformer(outils.commenter(texte,debut,fin,retirer ?? outils.commentees(texte,debut,fin)));
+    }
+    function changerCasse(majuscules) {
+      const {debut,fin}=selection();
+      if (fin<=debut) return;
+      const extrait=texte.slice(debut,fin);
+      remplacerPlage(debut,fin,majuscules ? extrait.toUpperCase() : extrait.toLowerCase(),debut,fin);
+    }
+    // L'éditeur marque la position d'une erreur jusqu'à la prochaine modification du texte.
+    function marquerErreur(position) {
+      if (position==null || position<0 || position>texte.length) { erreurMarquee=null; peindre(); return; }
+      let fin=position;
+      while (fin<texte.length && caractereNom.test(texte[fin])) fin++;
+      if (fin===position) fin=Math.min(texte.length,position+1);
+      if (fin===position && position>0) position--;
+      erreurMarquee={debut:position,fin};
+      peindre();
+    }
+
+    // ---------------------------------------------------------------- Rechercher, remplacer, atteindre
+    function actualiserOccurrences() {
+      const r=outils.occurrences(texte,recherche.motif,recherche);
+      trouvees=r.liste;
+      recherche.erreur=r.erreur||"";
+      if (courante && !trouvees.some(o=>o.debut===courante.debut && o.fin===courante.fin)) courante=null;
+      majCompteur();
+    }
+    function majCompteur() {
+      const compteur=barre?.querySelector?.(".sqlr-compteur");
+      if (!compteur) return;
+      const rang=courante ? trouvees.findIndex(o=>o.debut===courante.debut) : -1;
+      compteur.textContent=recherche.erreur ? "Expression invalide" : recherche.info ||
+        (!recherche.motif ? "" : !trouvees.length ? "Aucun résultat" :
+          (rang>=0 ? (rang+1)+" sur " : "")+trouvees.length.toLocaleString("fr-FR")+(trouvees.length>1?" résultats":" résultat"));
+      compteur.title=recherche.erreur;
+      compteur.classList.toggle("sqlr-vide",!!recherche.motif && !trouvees.length);
+    }
+    function montrer(o,focaliser) {
+      courante=o;
+      if (!zone) return;
+      zone.setSelectionRange(o.debut,o.fin);
+      const avant=texte.slice(0,o.debut).split("\n");
+      const ligne=avant.length-1;
+      const hauteur=parseFloat(getComputedStyle(zone).lineHeight)||21;
+      if (ligne*hauteur<zone.scrollTop || (ligne+1)*hauteur>zone.scrollTop+zone.clientHeight-hauteur)
+        zone.scrollTop=Math.max(0,ligne*hauteur-zone.clientHeight/3);
+      // Défilement horizontal : colonne visuelle, tabulations comprises (tab-size 4).
+      let colonne=0;
+      for (const c of avant[ligne]) colonne=c==="\t" ? colonne+4-colonne%4 : colonne+1;
+      const x=colonne*largeurCaractere(), l=(o.fin-o.debut)*largeurCaractere();
+      if (x<zone.scrollLeft || x+l>zone.scrollLeft+zone.clientWidth-24) zone.scrollLeft=Math.max(0,x-zone.clientWidth/3);
+      if (focaliser) zone.focus();
+      peindre();
+      suivre();
+      majCompteur();
+    }
+    // Occurrence suivante (sens 1) ou précédente (-1), en reprenant au début ou à la fin.
+    function chercher(sens=1,depuis) {
+      recherche.info="";
+      actualiserOccurrences();
+      if (!trouvees.length) { courante=null; peindre(); return false; }
+      const p=depuis ?? (courante ? (sens>0 ? courante.fin : courante.debut) : zone?.selectionStart||0);
+      // Après la dernière occurrence, reprendre au début (et inversement).
+      const o=(sens>0 ? trouvees.find(x=>x.debut>=p) : trouvees.findLast(x=>x.fin<=p)) ?? (sens>0 ? trouvees[0] : trouvees.at(-1));
+      montrer(o,false);
+      return true;
+    }
+    function remplacerCourante() {
+      if (!zone || zone.readOnly) return;
+      actualiserOccurrences();
+      const o=courante && trouvees.find(x=>x.debut===courante.debut && x.fin===courante.fin);
+      if (!o) { chercher(1); return; }
+      const valeur=outils.remplacement(texte.slice(o.debut,o.fin),recherche.motif,recherche.valeur,recherche);
+      remplacerPlage(o.debut,o.fin,valeur);
+      courante=null;
+      chercher(1,o.debut+valeur.length);
+      barre?.querySelector?.(".sqlr-remplacement")?.focus();
+    }
+    function remplacerToutes() {
+      if (!zone || zone.readOnly || !recherche.motif) return;
+      const r=outils.remplacerTout(texte,recherche.motif,recherche.valeur,recherche);
+      // Une seule étape d'annulation pour tout le texte ; la vue garde sa position.
+      const haut=zone.scrollTop, gauche=zone.scrollLeft, curseur=Math.min(zone.selectionStart,r.texte.length);
+      if (r.nombre) { remplacerPlage(0,texte.length,r.texte,curseur,curseur); zone.scrollTop=haut; zone.scrollLeft=gauche; }
+      barre?.querySelector?.(".sqlr-remplacement")?.focus();
+      courante=null;
+      actualiserOccurrences();
+      recherche.info=r.nombre ? r.nombre.toLocaleString("fr-FR")+(r.nombre>1?" remplacements":" remplacement") : "Aucun résultat";
+      majCompteur();
+      peindre();
+    }
+    function atteindre(n) {
+      if (!Number.isFinite(n)) return;
+      const ligne=Math.max(1,Math.min(lignes.length,Math.trunc(n)));
+      fermerBarre();
+      const p=departs[ligne-1]||0;
+      zone.focus();
+      zone.setSelectionRange(p,p);
+      const hauteur=parseFloat(getComputedStyle(zone).lineHeight)||21;
+      zone.scrollTop=Math.max(0,(ligne-1)*hauteur-zone.clientHeight/3);
+      peindre();
+      suivre();
+    }
+    function fermerBarre() {
+      recherche.mode=null;
+      trouvees=[];
+      courante=null;
+      construireBarre();
+      peindre();
+      zone?.focus();
+    }
+    function ouvrirBarre(mode) {
+      if (mode==="remplacer" && zone?.readOnly) mode="rechercher";
+      const {debut,fin}=selection();
+      // Le texte choisi devient le motif seulement si l'appel vient de l'éditeur (pas de la barre).
+      const choisi=document.activeElement===zone ? texte.slice(debut,fin) : "";
+      if (mode!=="ligne" && choisi && !choisi.includes("\n")) { recherche.motif=choisi; if (recherche.regex) recherche.regex=false; }
+      recherche.mode=mode;
+      recherche.info="";
+      construireBarre();
+      if (mode!=="ligne") { actualiserOccurrences(); courante=choisi && trouvees.find(o=>o.debut===debut && o.fin===fin) || null; peindre(); majCompteur(); }
+    }
+    // Barre construite hors de Preact, dans un conteneur sans enfants virtuels (comme le miroir).
+    function construireBarre(focaliser=true) {
+      if (!barre) return;
+      if (!recherche.mode) { barre.hidden=true; barre.replaceChildren(); return; }
+      barre.hidden=false;
+      const el=(tag,props={},...enfants)=>{
+        const e=document.createElement(tag);
+        for (const [k,v] of Object.entries(props)) if (k.startsWith("aria-") || k==="role") e.setAttribute(k,v); else e[k]=v;
+        e.append(...enfants);
+        return e;
+      };
+      const bouton=(texte,titre,action,classe="")=>{
+        const b=el("button",{type:"button",className:"sqlr-bouton "+classe,title:titre,"aria-label":titre},texte);
+        b.onmousedown=e=>e.preventDefault();
+        b.onclick=action;
+        return b;
+      };
+      const echap=e=>{ if (e.key==="Escape") { e.preventDefault(); e.stopPropagation(); fermerBarre(); return true; } return false; };
+      if (recherche.mode==="ligne") {
+        const {debut}=selection();
+        const champ=el("input",{type:"number",className:"saisie sqlr-ligne",min:1,max:lignes.length,
+          value:String(texte.slice(0,debut).split("\n").length),"aria-label":"Numéro de ligne, de 1 à "+lignes.length});
+        champ.onkeydown=e=>{ if (echap(e)) return; if (e.key==="Enter") { e.preventDefault(); e.stopPropagation(); atteindre(Number(champ.value)); } };
+        barre.replaceChildren(el("div",{className:"sqlr-rangee"},
+          el("label",{className:"sqlr-libelle"},"Atteindre la ligne (1 à "+lignes.length.toLocaleString("fr-FR")+")",champ),
+          bouton("Aller","Aller à la ligne (Entrée)",()=>atteindre(Number(champ.value))),bouton("×","Fermer (Échap)",fermerBarre,"sqlr-fermer")));
+        if (focaliser) { champ.focus(); champ.select(); }
+        return;
+      }
+      const motif=el("input",{type:"text",className:"saisie sqlr-motif",value:recherche.motif,placeholder:"Rechercher",
+        spellcheck:false,"aria-label":"Rechercher"});
+      motif.oninput=()=>{ recherche.motif=motif.value; courante=null; chercher(1,zone?.selectionStart||0); };
+      motif.onkeydown=e=>{
+        if (echap(e)) return;
+        if (e.key==="Enter") { e.preventDefault(); e.stopPropagation(); chercher(e.shiftKey?-1:1); }
+        else if (e.key==="F3") { e.preventDefault(); e.stopPropagation(); chercher(e.shiftKey?-1:1); }
+      };
+      const option=(cle,texte,titre)=>{
+        const c=el("input",{type:"checkbox",checked:!!recherche[cle]});
+        c.onchange=()=>{ recherche[cle]=c.checked; courante=null; chercher(1,zone?.selectionStart||0); motif.focus(); };
+        return el("label",{className:"sqlr-option",title:titre},c,texte);
+      };
+      const ligneRecherche=el("div",{className:"sqlr-rangee"},motif,
+        option("casse","Aa","Respecter la casse"),option("mot","Mot","Mot entier"),option("regex",".*","Expression régulière"),
+        el("span",{className:"sqlr-compteur",role:"status"}),
+        bouton("↑","Précédent (Maj+Entrée, Maj+F3)",()=>chercher(-1)),bouton("↓","Suivant (Entrée, F3)",()=>chercher(1)),
+        bouton("×","Fermer (Échap)",fermerBarre,"sqlr-fermer"));
+      const rangees=[ligneRecherche];
+      if (recherche.mode==="remplacer") {
+        const valeur=el("input",{type:"text",className:"saisie sqlr-remplacement",value:recherche.valeur,placeholder:"Remplacer par",
+          spellcheck:false,"aria-label":"Remplacer par"});
+        valeur.oninput=()=>{ recherche.valeur=valeur.value; };
+        valeur.onkeydown=e=>{ if (echap(e)) return; if (e.key==="Enter") { e.preventDefault(); e.stopPropagation(); remplacerCourante(); } };
+        rangees.push(el("div",{className:"sqlr-rangee"},valeur,
+          bouton("Remplacer","Remplacer l'occurrence courante (Entrée)",remplacerCourante),
+          bouton("Tout remplacer","Remplacer toutes les occurrences",remplacerToutes)));
+      }
+      barre.replaceChildren(...rangees);
+      majCompteur();
+      if (focaliser) { motif.focus(); motif.select(); }
+    }
+    const attacherBarre=el=>{
+      barre=el;
+      if (!barre) return;
+      // Raccourcis valables aussi quand le focus est dans la barre.
+      barre.onkeydown=e=>{
+        const t=(e.key||"").toLowerCase();
+        if (!e.ctrlKey || e.altKey || e.shiftKey || !["f","h","g"].includes(t)) return;
+        e.preventDefault(); e.stopPropagation();
+        ouvrirBarre(t==="f" ? "rechercher" : t==="h" ? "remplacer" : "ligne");
+      };
+      // Remontage (changement d'onglet) : rendre la barre sans prendre le focus.
+      construireBarre(false);
+    };
+
     // Liste de propositions : hors de l'arbre Preact, en position fixe pour déborder de l'éditeur.
     const catalogue=options.catalogue;
     const identifiantListe="sql-propositions-"+(++compteurListes);
@@ -355,7 +674,37 @@ const EditeurSQL=(()=>{
         e.preventDefault(); e.stopPropagation();
         return ouvrirPropositions(true);
       }
+      if (raccourci(e)) { e.preventDefault(); e.stopPropagation(); return; }
       tabuler(e);
+    }
+    // Raccourcis de SSMS : Ctrl+F, Ctrl+H, Ctrl+G, F3 ; Ctrl+K puis Ctrl+C ou Ctrl+U ; Ctrl+Maj+U ou L.
+    function raccourci(e) {
+      if (e.isComposing) return false;
+      const touche=(e.key||"").toLowerCase(), ctrl=e.ctrlKey && !e.altKey && !e.metaKey;
+      const enAccord=accord && Date.now()-accord<2000;
+      accord=0;
+      if (enAccord && ctrl && !e.shiftKey && (touche==="c" || touche==="u")) {
+        if (!zone.readOnly) basculerCommentaire(touche==="u");
+        return true;
+      }
+      if (ctrl && !e.shiftKey && touche==="k") { accord=Date.now(); return true; }
+      // Ctrl+/ ; Ctrl+: sur un clavier AZERTY, où / demande la touche Maj.
+      if (ctrl && !e.shiftKey && (touche==="/" || touche===":" || e.code==="Slash" || e.code==="NumpadDivide")) { if (!zone.readOnly) basculerCommentaire(); return true; }
+      if (ctrl && !e.shiftKey && touche==="f") { ouvrirBarre("rechercher"); return true; }
+      if (ctrl && !e.shiftKey && touche==="h") { ouvrirBarre("remplacer"); return true; }
+      if (ctrl && !e.shiftKey && touche==="g") { ouvrirBarre("ligne"); return true; }
+      if (e.key==="F3" && !e.ctrlKey && !e.altKey) {
+        if (recherche.motif) chercher(e.shiftKey?-1:1); else ouvrirBarre("rechercher");
+        return true;
+      }
+      if (ctrl && e.shiftKey && (touche==="u" || touche==="l")) { if (!zone.readOnly) changerCasse(touche==="u"); return true; }
+      if (e.key==="Escape" && recherche.mode && !propositions) { fermerBarre(); return true; }
+      // Tab et Maj+Tab sur plusieurs lignes : retrait ; sinon Maj+Tab quitte la zone.
+      if (e.key==="Tab" && !e.ctrlKey && !e.altKey && !zone.readOnly) {
+        const {debut,fin}=selection();
+        if (fin>debut && texte.slice(debut,fin).includes("\n")) { transformer(outils.indenter(texte,debut,fin,e.shiftKey)); return true; }
+      }
+      return false;
     }
     function tabuler(e) {
       if (zone.readOnly || e.key!=="Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.isComposing) return;
@@ -389,10 +738,13 @@ const EditeurSQL=(()=>{
             onInput:e=>{ definir(e.currentTarget.value); changer(); suggerer(e); },
             // La saisie fait défiler la zone pour suivre le curseur : la liste suit au lieu de se fermer.
             onScroll:()=>{ peindre(); if (propositions) placer(); },onBlur:fermerPropositions,onPointerDown:fermerPropositions,
-            onSelect:suivre,onSelectionChange:suivre,onKeyUp:suivre,onPointerUp:suivre,onKeyDown:touche}))),
-      propositions:()=>propositions,fermerPropositions
+            onSelect:suivre,onSelectionChange:suivre,onKeyUp:suivre,onPointerUp:suivre,onKeyDown:touche}),
+          // Après la zone de texte, pour rester au-dessus d'elle.
+          h("div",{class:"sql-recherche",role:"search",ref:attacherBarre}))),
+      propositions:()=>propositions,fermerPropositions,marquerErreur,ouvrirBarre,fermerBarre,
+      recherche:()=>({...recherche,occurrences:trouvees.length,courante})
     };
   }
-  return {creerEditeur,completer,jetons,extrait,proposer};
+  return {creerEditeur,completer,jetons,extrait,proposer,outils};
 })();
 const creerEditeur=EditeurSQL.creerEditeur;

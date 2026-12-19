@@ -23,7 +23,7 @@ PSModules.definirTextes("requete",{
   vide:"Saisissez une instruction SQL.", colonnes:"Aucune colonne disponible. Actualisez le schéma.",
   messages:"Messages", aucun:"Aucun message.", jeu:"Jeu", erreur:"Erreur SQLite", etendu:"code étendu",
   incident:"Exécution interrompue", sansResultat:"Aucun résultat : l’exécution a échoué",
-  ligne:"ligne", colonne:"colonne", inconnue:"Emplacement inconnu, aller au début de l’instruction",
+  ligne:"ligne", colonne:"colonne", deduit:"(déduit du nom cité)", inconnue:"Emplacement inconnu, aller au début de l’instruction",
   affectee:"ligne affectée", affectees:"lignes affectées", fin:"Fin", seconde:"s",
   transaction:"Transaction ouverte", lecture:"lecture", ecriture:"écriture", automatique:"Validation automatique",
   incertain:"État de transaction inconnu", verifier:"Vérifier l’état", valider:"Valider", annuler:"Annuler",

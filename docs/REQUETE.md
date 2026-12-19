@@ -6,7 +6,23 @@ Chaque onglet possède sa propre connexion. Le serveur reprend le chemin et le m
 
 ## Éditeur et fichiers
 
-Les numéros de ligne restent visibles pendant le défilement. Les mots-clés SQLite apparaissent en bleu, les chaînes en rouge, les commentaires en vert, les fonctions en magenta et la ponctuation en gris. Tab insère une tabulation, Maj+Tab permet de quitter la zone et Ctrl+Z annule la dernière saisie.
+Les numéros de ligne restent visibles pendant le défilement. Les mots-clés SQLite apparaissent en bleu, les chaînes en rouge, les commentaires en vert, les fonctions en magenta et la ponctuation en gris. Tab insère une tabulation ; sur une sélection de plusieurs lignes, Tab et Maj+Tab ajoutent ou retirent un retrait. Hors de ce cas, Maj+Tab permet de quitter la zone. Ctrl+Z annule la dernière saisie.
+
+### Rechercher, remplacer, commenter
+
+| Raccourci | Effet |
+| --- | --- |
+| Ctrl+F | Ouvre la barre de recherche. Le texte choisi sur une seule ligne devient le motif, cherché littéralement (la case **.*** se décoche). |
+| Ctrl+H | Ouvre la barre avec le champ de remplacement (pas dans un éditeur en lecture seule). |
+| Ctrl+G | Atteindre une ligne par son numéro. |
+| Entrée, F3 | Occurrence suivante ; Maj+Entrée ou Maj+F3 : précédente. La recherche reprend au début après la dernière. |
+| Échap | Ferme la barre et rend le focus à l’éditeur. |
+| Ctrl+K puis Ctrl+C | Commente les lignes choisies (`-- ` au retrait commun). |
+| Ctrl+K puis Ctrl+U | Retire ces commentaires. |
+| Ctrl+/ (Ctrl+: sur un clavier AZERTY) | Commente ou décommente selon l’état des lignes. |
+| Ctrl+Maj+U, Ctrl+Maj+L | Met la sélection en majuscules ou en minuscules. |
+
+Les cases **Aa**, **Mot** et **.*** règlent le respect de la casse, le mot entier et l’expression régulière (syntaxe JavaScript). Toutes les occurrences sont surlignées, l’occurrence courante plus fortement, et le compteur indique « 3 sur 12 résultats ». En mode expression régulière, `$1` dans le remplacement reprend le premier groupe ; en mode texte, le remplacement est inséré tel quel. **Tout remplacer** forme une seule étape d’annulation : Ctrl+Z dans l’éditeur rétablit le texte d’avant. Les commentaires, les retraits et la casse s’annulent de la même façon.
 
 ### Autocomplétion
 
@@ -41,7 +57,7 @@ L’onglet affiche le nom du fichier. Pour conserver un titre personnalisé, dou
 
 L’indication près de F5 annonce la portée de l’exécution. Pendant le traitement, l’éditeur passe en lecture seule et une animation signale l’activité dans l’onglet et au-dessus des résultats, à côté du chronomètre. Pour redimensionner l’éditeur, faites glisser le séparateur ou placez-y le focus puis utilisez les flèches haut et bas, Début ou Fin. Chaque document conserve sa position. Les autres onglets restent utilisables. Le serveur prépare les instructions du lot dans l’ordre avec SQLite. Il s’arrête à la première erreur. Les instructions précédentes peuvent avoir modifié la base. Encadrez le lot avec une transaction explicite pour maîtriser sa validation.
 
-**Résultats** reçoit les lignes par lots et indique le total à la fin de chaque jeu. Laissez **Plafond par jeu** vide pour tout lire, ou indiquez une limite de 1 à 100 000 lignes. La grille ne dessine que les lignes visibles mais conserve les données reçues en mémoire. Utilisez une limite pour les volumes importants. **Arrêter** conserve les lots déjà affichés avec la mention « Lecture incomplète ». F5 pendant la lecture demande son arrêt avant de relancer. SQLite finalise chaque instruction même si vous laissez l’onglet ouvert. Une transaction explicite peut conserver des verrous jusqu’à sa validation ou son annulation. Le signal de plafond apparaît aussi lorsque le nombre de lignes est exactement égal à la limite. **Messages** donne un extrait numéroté de chaque instruction, les lignes affectées directement, la durée côté moteur et l’heure de fin. Un clic sur une erreur ramène au caractère signalé par SQLite ou au début de l’instruction si la position est inconnue. Les positions correspondent au texte exécuté.
+**Résultats** reçoit les lignes par lots et indique le total à la fin de chaque jeu. Laissez **Plafond par jeu** vide pour tout lire, ou indiquez une limite de 1 à 100 000 lignes. La grille ne dessine que les lignes visibles mais conserve les données reçues en mémoire. Utilisez une limite pour les volumes importants. **Arrêter** conserve les lots déjà affichés avec la mention « Lecture incomplète ». F5 pendant la lecture demande son arrêt avant de relancer. SQLite finalise chaque instruction même si vous laissez l’onglet ouvert. Une transaction explicite peut conserver des verrous jusqu’à sa validation ou son annulation. Le signal de plafond apparaît aussi lorsque le nombre de lignes est exactement égal à la limite. **Messages** donne un extrait numéroté de chaque instruction, les lignes affectées directement, la durée côté moteur et l’heure de fin. Un clic sur une erreur ramène au caractère signalé par SQLite ou au début de l’instruction si la position est inconnue. Les positions correspondent au texte exécuté. L’éditeur souligne aussi d’un trait ondulé rouge le mot fautif de la première erreur, jusqu’à la prochaine modification du texte. SQLite ne donne pas de position pour « no such table » ni « no such column » : l’éditeur retrouve alors le nom cité dans l’instruction et l’emplacement porte la mention « (déduit du nom cité) ».
 
 ## Menu des tables et des vues
 

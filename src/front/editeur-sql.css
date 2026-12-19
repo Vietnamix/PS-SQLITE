@@ -33,6 +33,28 @@
 .sql-texte textarea::selection { color:HighlightText; background:Highlight; }
 .sql-texte textarea::placeholder { color:var(--texte-3); }
 .sql-texte textarea:focus-visible { outline-offset:-2px; }
+/* Surlignage dans le miroir : occurrences, occurrence courante, erreur. */
+.sql-occurrence { background:rgba(255,196,0,.28); border-radius:2px; }
+.sql-trouve { background:rgba(255,140,0,.6); border-radius:2px; box-shadow:0 0 0 1px rgba(200,90,0,.8); }
+[data-theme="sombre"] .sql-occurrence { background:rgba(255,200,60,.22); }
+[data-theme="sombre"] .sql-trouve { background:rgba(255,160,40,.5); }
+.sql-erreur-trait { text-decoration:underline wavy var(--erreur-trait); text-decoration-skip-ink:none; text-underline-offset:3px; }
+/* Barre Rechercher, remplacer, atteindre. */
+.sql-recherche { position:absolute; top:4px; right:18px; z-index:4; display:flex; flex-direction:column; gap:4px; max-width:calc(100% - 28px);
+  padding:4px 6px; background:var(--fond-surface); color:var(--texte); border:1px solid var(--bord); border-radius:var(--r-2);
+  box-shadow:var(--ombre-2); font:12px/1.4 var(--police-ui); }
+.sql-recherche[hidden] { display:none; }
+.sqlr-rangee { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
+.sql-recherche .saisie { height:24px; width:200px; font:12px var(--police-code); }
+.sql-recherche .sqlr-ligne { width:90px; }
+.sqlr-libelle { display:flex; align-items:center; gap:6px; }
+.sqlr-option { display:flex; align-items:center; gap:2px; color:var(--texte-2); cursor:pointer; user-select:none; }
+.sqlr-compteur { min-width:84px; color:var(--texte-2); white-space:nowrap; }
+.sqlr-compteur.sqlr-vide { color:var(--erreur); }
+.sqlr-bouton { height:24px; min-width:24px; padding:0 6px; border:1px solid var(--bord); border-radius:var(--r-1); background:var(--fond-panneau); color:inherit; cursor:pointer; }
+.sqlr-bouton:hover { background:var(--fond-survol); }
+.sqlr-fermer { border-color:transparent; background:transparent; }
+@media (forced-colors:active) { .sql-trouve,.sql-occurrence { outline:1px solid Highlight; } }
 .sql-propositions {
   position:fixed; z-index:60; margin:0; padding:4px 0; list-style:none; min-width:220px; max-width:440px; max-height:240px;
   overflow:auto; background:var(--fond-surface); color:var(--texte); border:1px solid var(--bord); border-radius:var(--r-2);

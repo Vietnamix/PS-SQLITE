@@ -125,6 +125,16 @@ const LectureSQL={
       d.bilan=LectureSQL.terminer(d.bilan.jeux,r);
       const echec=r.messages.some(m=>m.erreur);
       d.messages=echec || !d.bilan.jeux.length;
+      // SQLite ne situe pas « no such table » ni « no such column » : retrouver le nom dans
+      // l'instruction, en le signalant comme emplacement déduit.
+      for (const m of r.messages) if (m.erreur && m.position<0 && m.texte) {
+        const nom=/^no such (?:table|column|function|index|view|collation sequence): (.+)$/i.exec(m.erreur)?.[1];
+        const trouve=nom && EditeurSQL.outils.occurrences(m.texte,nom.split(".").at(-1),{mot:true}).liste[0];
+        if (trouve) { m.position=m.debut+trouve.debut; m.deduite=true; }
+      }
+      // Souligner l'erreur dans l'éditeur jusqu'à la prochaine modification du texte.
+      const fautive=!commande && r.messages.find(m=>m.erreur && m.position>=0);
+      d.editeur.marquerErreur?.(fautive ? fautive.position : null);
       if (!echec && d.drop && !commande && sql===d.drop.sql && !r.transaction) {
         d.contexte.signalerObjet(d.drop);
         try { await d.contexte.actualiserSchema(); }
@@ -215,7 +225,7 @@ const LectureSQL={
   function emplacement(d,m) {
     if (m.position<0) return t.inconnue;
     const lignes=d.editeur.texte().slice(0,m.position).split("\n");
-    return t.ligne+" "+lignes.length+", "+t.colonne+" "+(Array.from(lignes.at(-1)).length+1);
+    return t.ligne+" "+lignes.length+", "+t.colonne+" "+(Array.from(lignes.at(-1)).length+1)+(m.deduite?" "+t.deduit:"");
   }
   function message(d,m) {
     const fin=new Date(m.fin).toLocaleTimeString("fr-FR");
