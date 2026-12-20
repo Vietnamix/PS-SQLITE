@@ -158,6 +158,8 @@ const PlanSQL={
         m.ligne=ligne;
       }
       d.bilan=LectureSQL.terminer(d.bilan.jeux,r);
+      // SQL envoyé et décalage de ses positions : la grille retrouve l'instruction de chaque jeu.
+      d.bilan.envoi={sql,decalage:selection?position.debut:0};
       const echec=r.messages.some(m=>m.erreur);
       d.panneau=echec || !d.bilan.jeux.length ? "messages" : "resultats";
       for (const m of r.messages) deduirePosition(m);
@@ -431,7 +433,8 @@ const PlanSQL={
         h("section",{class:"req-jeu",key:i},
           h("div",{class:"req-legende"},t.jeu+" "+(i+1)+" · "+nombre(j.nombre)+" "+(j.nombre===1?T.ligne:T.lignes),
             j.partiel && h("strong",null,t.partiel),j.plafondAtteint && h("strong",null,T.plafond)),
-          h(d.contexte.Grille,{jeu:j,nombre:j.nombre})))),
+          h(d.contexte.Grille,{jeu:j,nombre:j.nombre,enCours:d.occupe,bilan:d.bilan,indice:i,
+            reecrire:texte=>ouvrir(d.contexte,null,{texte}).catch(e=>{ d.erreur=e.message; d.actualiser(); })})))),
       h("ol",{class:"req-messages",hidden:panneau!=="messages"},messages.length ? messages.map(m=>message(d,m)) : t.aucun),
       h("div",{class:"req-plan",hidden:panneau!=="plan"},plan(d))
     ];

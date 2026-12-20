@@ -119,7 +119,65 @@ Avant 3.24, `EXPLAIN QUERY PLAN` rend les colonnes `selectid`, `order`, `from` e
 
 Dans une grille de résultats, un clic choisit une cellule ; Maj+clic ou un glisser étend le rectangle. Un clic sur un numéro de ligne choisit la ligne entière, sur un en-tête la colonne entière, sur le coin N° toute la grille ; Maj étend ces choix. Au clavier : flèches, Page précédente et Page suivante, Début et Fin (avec Ctrl : première ou dernière ligne), Maj pour étendre, Ctrl+A pour tout choisir.
 
-**Ctrl+C** copie la sélection, **Ctrl+Maj+C** la copie précédée des noms de colonnes ; le clic droit propose les mêmes commandes. Le texte copié sépare les colonnes par une tabulation et les lignes par un retour à la ligne Windows, ce qu’Excel et la plupart des éditeurs collent en tableau. Une valeur NULL devient `NULL` (comme une chaîne qui vaudrait « NULL »), un BLOB devient `0x` suivi de ses octets en hexadécimal, et une valeur qui contient une tabulation ou un saut de ligne, ou qui commence par un guillemet, est mise entre guillemets à la manière d’Excel. La copie porte sur les lignes reçues ; elle est refusée au-delà de 2 000 000 de cellules. Un message bref confirme le nombre de lignes et de colonnes copiées. La grille d’édition des données garde son propre fonctionnement.
+**Ctrl+C** copie la sélection, **Ctrl+Maj+C** la copie précédée des noms de colonnes ; le clic droit propose les mêmes commandes. Le texte copié sépare les colonnes par une tabulation et les lignes par un retour à la ligne Windows, ce qu’Excel et la plupart des éditeurs collent en tableau. Une valeur NULL devient `NULL` (comme une chaîne qui vaudrait « NULL »), un BLOB devient `0x` suivi de ses octets en hexadécimal, et une valeur qui contient une tabulation ou un saut de ligne, ou qui commence par un guillemet, est mise entre guillemets à la manière d’Excel. La copie porte sur les lignes reçues, dans l’ordre et avec le filtre affichés (voir ci-dessous) ; elle est refusée au-delà de 2 000 000 de cellules. Un message bref confirme le nombre de lignes et de colonnes copiées. La grille d’édition des données garde son propre fonctionnement.
+
+### Tri et filtre
+
+Le tri et le filtre s’appliquent dans le navigateur, sur les lignes déjà reçues, à toute grille en lecture : résultats de la fenêtre SQL, du concepteur de jointures, aperçu de l’import CSV. La grille d’édition des données n’en a pas, même ouverte en lecture seule. Les lignes reçues ne sont jamais déplacées : la grille affiche une liste d’indices.
+
+**Trier.** Chaque en-tête de colonne porte un petit bouton ↕ à droite. Un clic trie par ordre croissant (▲), un deuxième par ordre décroissant (▼), un troisième rend l’ordre d’origine. Maj+clic ajoute la colonne comme clé secondaire, numérotée (▲2), puis change son sens, puis la retire. Un clic simple sur une autre colonne repart d’une seule clé. Le clic sur le texte de l’en-tête garde son rôle : choisir la colonne. L’en-tête trié porte `aria-sort` et le bouton un `aria-label` (« Trier par « nom » »).
+
+L’ordre est celui de SQLite sans `COLLATE` : NULL, puis les nombres, puis les textes, puis les BLOB.
+
+- Les nombres se comparent par leur valeur, entiers et réels mêlés.
+- Les textes se comparent par point de code Unicode, comme la collation BINARY : les majuscules passent avant les minuscules et « é » après « z ». Les caractères hors du plan de base, comme les émojis, passent après tous les autres, comme en UTF-8.
+- Les BLOB se comparent octet par octet.
+- Le tri est stable dans les deux sens : des valeurs égales gardent l’ordre de réception.
+
+**Grands entiers et infinis.** Un nombre JavaScript ne représente exactement que les entiers jusqu’à 9 007 199 254 740 991 (2^53 moins 1). Au-delà, et pour les réels infinis, le serveur envoie la valeur en chaîne JSON. La grille traite donc comme un nombre toute chaîne qui a exactement l’une de ces formes :
+
+- un entier décimal canonique, sans zéro initial, signe plus ni espace, hors de ±9 007 199 254 740 991 et dans les entiers 64 bits ;
+- `Infinity` ou `-Infinity`.
+
+La comparaison de ces entiers est exacte : 9007199254740993 passe après le réel 9007199254740992. Un texte stocké sous l’une de ces formes ne se distingue pas dans la réponse du serveur : il est trié parmi les nombres.
+
+**Filtrer.** Le bouton en forme d’entonnoir du coin N°, ou Ctrl+Maj+F quand la grille a le focus, affiche ou masque une rangée de champs sous les en-têtes. Chaque champ garde les lignes dont la valeur affichée contient le texte saisi, sans tenir compte de la casse ni des accents : « ele » trouve « Hélène ». Les espaces autour de la saisie sont ignorés. Un nombre se filtre sur son texte affiché (`12.5`) et un BLOB sur « BLOB (n octets) ». Une valeur NULL ne répond qu’à la saisie `NULL`, quelle que soit sa casse, qui ne garde que les NULL. Les champs de plusieurs colonnes se cumulent. Dans un champ, Échap rend le focus à la grille. Masquer la rangée garde les filtres, qui restent rappelés au-dessus de la grille.
+
+Le clic droit sur une cellule propose aussi :
+
+| Commande | Effet |
+| --- | --- |
+| **Filtrer sur cette valeur** | Garde les lignes égales à la valeur de la cellule, NULL compris. Remplace une égalité déjà posée sur la même colonne. |
+| **Exclure cette valeur** | Retire ces lignes. Les exclusions se cumulent. Exclure une valeur garde les NULL. |
+| **Effacer les filtres** | Vide les champs et retire égalités et exclusions. |
+| **Trier croissant**, **Trier décroissant** | Trie sur cette seule colonne. |
+
+L’égalité suit l’ordre du tri : 1 et 1.0 sont égaux, le texte « 1 » et l’entier 1 ne le sont pas. Dès qu’un filtre est actif, un bandeau au-dessus de la grille affiche « n lignes sur m », le résumé des filtres et **Effacer les filtres**.
+
+**Sélection et numéros.** La sélection, la copie (Ctrl+C, Ctrl+Maj+C avec les en-têtes) et la navigation au clavier suivent l’ordre et le filtre affichés : Ctrl+Fin va à la dernière ligne affichée, Ctrl+A choisit les lignes retenues. Changer le tri ou le filtre efface la sélection et remonte en haut de la grille. La colonne N° garde le numéro de réception de chaque ligne. Quand un tri ou un filtre est actif, son infobulle donne aussi la position affichée : « Ligne d’origine 5, position affichée 2 ».
+
+**Pendant la réception.** Le tri et le filtre restent désactivés tant que le lot s’exécute : boutons et champs grisés, commandes du menu indisponibles, infobulle « Tri et filtre disponibles à la fin de la lecture des lignes. ». Ils deviennent disponibles à la fin de l’exécution, y compris après **Arrêter**. Un tri recalculé à chaque lot déplacerait les lignes sous le pointeur et coûterait un tri complet par lot. Une nouvelle exécution remet le tri et le filtre à zéro.
+
+**Lignes chargées seulement.** Le tri ou le filtre ne porte alors que sur une partie du résultat dans deux cas : jeu plafonné (« Plafond atteint ») ou lecture incomplète. Un bandeau le dit et propose **Réécrire la requête**. Cette commande ouvre une nouvelle fenêtre SQL, sans l’exécuter, où SQLite applique le même filtre et le même tri à toutes les lignes :
+
+```sql
+SELECT * FROM (
+SELECT * FROM "clients"
+) AS r
+WHERE "nom" LIKE '%ele%' ESCAPE '\'
+  AND "ville" = 'Paris'
+  AND "pays" IS NOT 'France'
+ORDER BY "nom" ASC, "id" DESC;
+```
+
+Le texte saisi devient `LIKE '%…%' ESCAPE '\'`, avec `%`, `_` et `\` échappés, et la saisie `NULL` devient `IS NULL`. Une égalité devient `=` et une exclusion `IS NOT`, qui garde les NULL comme la grille ; pour la valeur NULL, `IS NULL` et `IS NOT NULL`. Les nombres et les grands entiers sont écrits en chiffres, les infinis `9e999` et `-9e999`, les textes entre apostrophes et les BLOB en `X'…'`. Le résultat peut différer de la grille sur quatre points :
+
+- `LIKE` ignore la casse des seules lettres ASCII et ne neutralise pas les accents ;
+- un BLOB est filtré sur ses octets ;
+- `ORDER BY` suit la collation déclarée de la colonne source et n’est pas stable ;
+- le plafond de la nouvelle fenêtre s’applique comme à toute exécution.
+
+La réécriture n’est proposée que si l’instruction d’origine du jeu est connue de façon sûre. Il faut d’abord que chaque instruction du lot ait produit un jeu de résultats : sinon, rien ne relie sûrement un jeu à son instruction. Le serveur note le début de chaque instruction : ce début doit ouvrir une instruction du texte envoyé, et le texte de cette instruction doit concorder avec celui que le serveur a noté. Seules les instructions `SELECT`, `VALUES` et `WITH … SELECT` sont réécrites. Les colonnes triées ou filtrées doivent avoir des noms distincts, sans tenir compte de la casse ASCII. Sinon, le bandeau donne la raison après « Réécriture non proposée : ». Le concepteur de jointures et l’aperçu de l’import CSV ne transmettent pas d’instruction : leurs grilles ne proposent pas la réécriture.
 
 ## Menu des tables et des vues
 
@@ -180,4 +238,4 @@ Sans signal de présence pendant 30 minutes par défaut, le serveur s’arrête 
 
 Le module utilise les [routes documentées de la fenêtre SQL](API.md#fenêtres-de-requête). Le découpage sous le curseur vérifie les séparateurs par `sqlite3_complete` sans préparer le préfixe. Une dernière instruction sans point-virgule est acceptée. Entre deux instructions, les blancs et commentaires introduisent la suivante, sauf immédiatement après un point-virgule suivi de blancs. À la fin du texte, la dernière instruction est retenue.
 
-L’[éditeur partagé](EXTENSIONS.md#éditeur-sql-partagé) utilise les décalages UTF-16. Les grilles reçoivent le jeu et le nombre de lignes lues. Les résultats d’un SQL libre sont consultables en lecture seule.
+L’[éditeur partagé](EXTENSIONS.md#éditeur-sql-partagé) utilise les décalages UTF-16. Les grilles reçoivent le jeu et le nombre de lignes lues. Elles reçoivent aussi l’état de la lecture, le bilan du lot (avec le SQL envoyé et le décalage de ses positions), le rang du jeu et la fonction qui ouvre la requête réécrite. Les résultats d’un SQL libre sont consultables en lecture seule.

@@ -42,5 +42,23 @@ const T = {
   copier: "Copier", copierEntetes: "Copier avec les en-têtes", toutSelectionner: "Tout sélectionner",
   colonne: "colonne", colonnesMinuscule: "colonnes", copiees: "copiées", copieesEntetes: "copiées avec les en-têtes",
   copieTropGrande: "Sélection trop grande pour le presse-papiers : 2 000 000 cellules au plus.",
-  copieRefusee: "Le navigateur a refusé l’accès au presse-papiers."
+  copieRefusee: "Le navigateur a refusé l’accès au presse-papiers.",
+  // Tri et filtre des grilles en lecture
+  trierPar: "Trier par", nonTrie: "Non trié", triCroissantEtat: "Tri croissant", triDecroissantEtat: "Tri décroissant",
+  cle: "clé", aideTri: "Clic : croissant, décroissant, puis ordre d’origine ; Maj+clic : clé secondaire",
+  triCroissant: "Trier croissant", triDecroissant: "Trier décroissant",
+  afficherFiltres: "Afficher ou masquer les filtres", filtrerColonne: "Filtrer la colonne", contient: "Contient…",
+  filtrerValeur: "Filtrer sur cette valeur", exclureValeur: "Exclure cette valeur", effacerFiltres: "Effacer les filtres",
+  filtres: "Filtres", contientTexte: "contient", estNul: "est NULL", sur: "sur",
+  triAttente: "Tri et filtre disponibles à la fin de la lecture des lignes.",
+  ligneOrigine: "Ligne d’origine {i}, position affichée {p}",
+  avertPlafond: "Plafond atteint : le tri et le filtre ne portent que sur les {n} lignes chargées.",
+  avertPartiel: "Lecture incomplète : le tri et le filtre ne portent que sur les {n} lignes chargées.",
+  reecrire: "Réécrire la requête",
+  reecrireAide: "Ouvre une nouvelle fenêtre SQL où SQLite applique ce filtre (WHERE) et ce tri (ORDER BY) à toutes les lignes",
+  sansReecriture: "Réécriture non proposée :",
+  raisonInconnue: "l’instruction d’origine de ce jeu n’est pas connue de façon sûre.",
+  raisonLot: "le lot contient des instructions sans jeu de résultats, la correspondance entre jeux et instructions n’est pas sûre.",
+  raisonType: "seules les instructions SELECT, VALUES ou WITH … SELECT sont réécrites.",
+  raisonNoms: "plusieurs colonnes s’appellent « {nom} »."
 };
