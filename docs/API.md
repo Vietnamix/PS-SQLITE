@@ -86,6 +86,9 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/modules/proprietes/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune mesure de ce nom n’est en cours |
 | `POST /api/modules/recherche` | `{id, texte, casse?, accents?, motEntier?, expression?, types?, lieux?}` | `{objets[], total, objetsTrouves, parcourus, schemas[], tronque, avertissements[], dureeMs}` : [recherche dans le schéma](#recherche-dans-le-schéma), lecture seule, permise avec `-LectureSeule` |
 | `POST /api/modules/index/…` | `charger`, `valider`, `appliquer`, `interrompre`, `supprimer`, `redondances` | Concepteur d’index et rapport des index redondants : voir [Index](#index) |
+| `POST /api/modules/reconstruction/plan` | `{id, schema?, table, nouveauNom?, corps, colonnes, travail?}` | [Reconstruction de table](#reconstruction-de-table) en douze étapes, objets à recréer, avertissements et possibilité de copie |
+| `POST /api/modules/reconstruction/executer` | Même définition avec `confirme:true` et éventuellement `sansCopie:true` | `{ok, duree, dureeMs, dureeCopie, copie, verificationCles}`, avec les détails de l’erreur en cas d’échec du moteur |
+| `POST /api/modules/reconstruction/interrompre` | `{travail}` | `{interrompu}` pour le travail en attente ou en cours |
 | `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités
@@ -413,6 +416,34 @@ Exemple de flux d’un VACUUM, avec des durées illustratives
 ```
 
 `interrompre` demande l’arrêt de l’opération désignée, quelle que soit la base. L’attente d’un verrou et la recopie finale du VACUUM ne s’interrompent pas : l’arrêt prend effet ensuite, ou arrive trop tard (`arretTardif`). Une réponse que le client ne lit plus, par exemple après la fermeture de la page, arrête aussi l’opération au paquet suivant, comme l’arrêt du serveur. En revanche, `/api/fermer` n’arrête pas une opération de maintenance en cours sur la base : demandez d’abord `interrompre`. Deux opérations ne peuvent pas porter le même `travail` en même temps ; la seconde reçoit un bilan d’erreur.
+
+## Reconstruction de table
+
+Les trois POST sous `/api/modules/reconstruction/` suivent les conventions de session et d’erreur communes. Le [guide de reconstruction](RECONSTRUCTION.md) explique la transaction, les contrôles de compatibilité et la rétention des copies.
+
+Exemple de demande de plan pour une table existante
+
+```json
+{
+  "id": "00000000000000000000000000000001",
+  "schema": "main",
+  "table": "clients",
+  "nouveauNom": null,
+  "corps": "(id INTEGER PRIMARY KEY, nom TEXT NOT NULL, actif INT DEFAULT 1)",
+  "colonnes": [
+    {"cible":"id","source":"id"},
+    {"cible":"nom","source":"nom_complet"},
+    {"cible":"actif","source":null}
+  ],
+  "travail": "0123456789abcdef"
+}
+```
+
+- `schema` vaut `main` par défaut, ou `temp`. `nouveauNom` est le nom final souhaité ou `null`. `corps` commence par la liste entre parenthèses et peut inclure les options de table. Chaque colonne non générée doit apparaître une fois dans `colonnes`. Indiquez un nom source existant ou `null` pour la valeur par défaut, sinon NULL.
+- `plan` retourne `{etapes[{numero,sql,explication}], recrees:{index[],declencheurs[],vues[]}, avertissements[], copie:{possible,dossier,methode,motif}}`. Les objets et avertissements sont des chaînes. La répétition en mémoire est disponible en lecture seule. La disponibilité du stockage est estimée à cet instant.
+- `executer` exige le booléen `confirme:true`. Envoyer `sansCopie:true` uniquement après accord explicite pour renoncer à la copie. Le serveur réévalue la demande. Les durées sont en millisecondes. `duree` et `dureeMs` incluent `dureeCopie`. `copie` est le chemin absolu du fichier créé ou `null`. Après une réussite, relire le schéma.
+- `travail` est facultatif pour le plan et l’exécution. Choisir 16 à 64 chiffres hexadécimaux minuscules uniques pour pouvoir appeler `interrompre` depuis une autre requête. Attendre la réponse finale avant de relancer. La réponse `interrompu:false` indique que le travail est absent ou déjà en phase de validation.
+- Les refus HTTP de la route suivent les [erreurs communes](#erreurs), dont 403 en écriture sur une base en lecture seule et 404 pour une session inconnue. Une erreur du moteur renvoie HTTP 400, `ok:false`, `erreur`, `code`, `position`, `etape` (0 avant la procédure), les durées, `copie` et `verificationCles`. Ce dernier tableau contient les anomalies `{table,rowid,parent,id}` de la vérification des clés étrangères. Le code 9 indique une interruption. La copie déjà terminée reste disponible après annulation.
 
 ## Index
 
