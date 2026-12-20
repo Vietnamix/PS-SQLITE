@@ -167,6 +167,11 @@ function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
     [PsSqlite.Historique]::Fichier = if ($SansHistorique) { $null }
         elseif ($env:PSSQLITE_HISTORIQUE) { $env:PSSQLITE_HISTORIQUE }
         else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PS-SQLITE\historique.jsonl' }
+    # Brouillons des fenêtres SQL : même profil ; -SansHistorique les coupe aussi, PSSQLITE_BROUILLONS les déplace
+    # (un chemin relatif part du dossier courant de PowerShell, pas de celui du processus).
+    [PsSqlite.Brouillons]::Dossier = if ($SansHistorique) { $null }
+        elseif ($env:PSSQLITE_BROUILLONS) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:PSSQLITE_BROUILLONS) }
+        else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PS-SQLITE\brouillons' }
     $etat = New-PsSqliteEtat $Port $LectureSeule $dossier $fichiers
     if ($MesurerDemarrage) { Write-PsSqliteConsole "Capacités et routes : $($chrono.ElapsedMilliseconds) ms" }
     $chrono.Restart()
@@ -175,8 +180,12 @@ function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
     $travaux = [Collections.ArrayList]::new()
     $lien = $null
     $arretPipeline = $true
+    $brouillonsTenus = $false
     try {
         $ecoute = Open-PsSqliteEcoute $etat $portExplicite
+        # Tant que ce serveur tourne, son verrou réserve les brouillons de ses pages.
+        [PsSqlite.Brouillons]::Demarrer()
+        $brouillonsTenus = $true
         $url = "http://localhost:$($etat.Port)/"
         $pool.Open()
         if ($Base) {
@@ -253,6 +262,8 @@ function Invoke-PsSqliteServeur([long]$InactiviteSecondes) {
             # runspace pour transmettre l’arrêt du lot à EndInvoke via une exception.
             $global:ErrorActionPreference = 'Stop'
         }
+        # Serveur arrêté, processus peut-être encore ouvert : ses brouillons deviennent visibles ailleurs.
+        if ($brouillonsTenus) { [PsSqlite.Brouillons]::Arreter() }
         try {
             Close-PsSqliteServeur $etat $ecoute $pool $travaux
             if ($lien) { Write-PsSqliteConsole "PS-SQLITE est arrêté." }

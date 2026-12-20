@@ -78,7 +78,7 @@
         DossierTemporaire = "Dossier des fichiers temporaires (téléversements, rejets d'import). Par défaut, le dossier temporaire de Windows."
         MesurerDemarrage = "Affiche la durée de chaque étape du démarrage."
         ArretInactivite = "Minutes sans page de l'application ouverte avant l'arrêt automatique (30 par défaut, 0 pour ne jamais s'arrêter)."
-        SansHistorique = "N'écrit pas l'historique des requêtes exécutées (par défaut %LOCALAPPDATA%\PS-SQLITE\historique.jsonl)."
+        SansHistorique = "N'écrit ni l'historique des requêtes exécutées (par défaut %LOCALAPPDATA%\PS-SQLITE\historique.jsonl) ni les brouillons des fenêtres SQL (par défaut %LOCALAPPDATA%\PS-SQLITE\brouillons)."
         APropos = "Affiche la version de PS-SQLITE, celle de SQLite et les fonctions limitées par la DLL, puis s'arrête."
         FormatAPropos = "Texte (par défaut) ou Json, avec -APropos."
         ImportCsv = "Fichier CSV à importer dans la table -Table de -Base, sans interface. -ImportCsv '?' affiche l'aide détaillée de l'import."

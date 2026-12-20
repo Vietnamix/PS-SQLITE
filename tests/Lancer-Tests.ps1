@@ -8,12 +8,14 @@ $avantTmp=$env:TMP
 $avantPort=$env:PSSQLITE_PORT_TEST
 $avantScript=$env:PSSQLITE_SCRIPT_TEST
 $avantHistorique=$env:PSSQLITE_HISTORIQUE
+$avantBrouillons=$env:PSSQLITE_BROUILLONS
 try {
     if (!$Travail) { $Travail=Join-Path $racine '.travail' }
     $Travail=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Travail)
     $env:TEMP=$env:TMP=[IO.Directory]::CreateDirectory($Travail).FullName
-    # Les serveurs lancés par les essais n'écrivent pas dans l'historique de l'utilisateur.
+    # Les serveurs lancés par les essais n'écrivent ni dans l'historique ni dans les brouillons de l'utilisateur.
     $env:PSSQLITE_HISTORIQUE=Join-Path $Travail 'historique-essais.jsonl'
+    $env:PSSQLITE_BROUILLONS=Join-Path $Travail 'brouillons-essais'
     $env:PSSQLITE_PORT_TEST=$Port
     if ($Script) { $env:PSSQLITE_SCRIPT_TEST=(Resolve-Path -LiteralPath $Script).ProviderPath }
     if ($DeuxHotes) {
@@ -48,4 +50,5 @@ try {
     $env:PSSQLITE_PORT_TEST=$avantPort
     $env:PSSQLITE_SCRIPT_TEST=$avantScript
     $env:PSSQLITE_HISTORIQUE=$avantHistorique
+    $env:PSSQLITE_BROUILLONS=$avantBrouillons
 }

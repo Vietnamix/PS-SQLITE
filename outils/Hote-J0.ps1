@@ -3,10 +3,11 @@ function Start-PsSqliteEssai {
     param([ValidateRange(8780,8789)][int]$Port=8788,
           [string]$Base="$PSScriptRoot\..\essais\ventes-essai.sqlite",
           [string]$Script="$PSScriptRoot\..\dist\PS-SQLITE.ps1",
-          [string]$DossierTemporaire,[switch]$MesurerDemarrage)
+          [string]$DossierTemporaire,[switch]$MesurerDemarrage,[switch]$SansHistorique)
     $chrono=[Diagnostics.Stopwatch]::StartNew()
-    # Les essais n'écrivent pas dans l'historique des requêtes de l'utilisateur.
+    # Les essais n'écrivent ni dans l'historique des requêtes ni dans les brouillons de l'utilisateur.
     if (!$env:PSSQLITE_HISTORIQUE) { $env:PSSQLITE_HISTORIQUE=Join-Path ([IO.Path]::GetTempPath()) 'ps-sqlite-historique-essais.jsonl' }
+    if (!$env:PSSQLITE_BROUILLONS) { $env:PSSQLITE_BROUILLONS=Join-Path ([IO.Path]::GetTempPath()) 'ps-sqlite-brouillons-essais' }
     $ps=[PowerShell]::Create()
     $fin=$null
     $mesures=[Collections.Generic.List[string]]::new()
@@ -16,6 +17,7 @@ function Start-PsSqliteEssai {
         if ($Base) { $null=$ps.AddParameter('Base',$Base).AddParameter('LectureSeule') }
         if ($DossierTemporaire) { $null=$ps.AddParameter('DossierTemporaire',$DossierTemporaire) }
         if ($MesurerDemarrage) { $null=$ps.AddParameter('MesurerDemarrage') }
+        if ($SansHistorique) { $null=$ps.AddParameter('SansHistorique') }
         $fin=$ps.BeginInvoke()
         while (!$fin.IsCompleted -and $chrono.Elapsed.TotalSeconds -lt 30) {
             foreach ($m in $ps.Streams.Information.ReadAll()) {

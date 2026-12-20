@@ -60,6 +60,9 @@ const PlanSQL={
   const citer=nom=>'"'+nom.replaceAll('"','""')+'"';
   const nombre=n=>Number(n).toLocaleString("fr-FR");
   const modifie=d=>d.editeur.texte()!==d.initial;
+  // Brouillons : service du module facultatif, lu au moment de l'appel ; sans lui, rien ne change.
+  const brouillons=()=>PSModules.modules().find(([id])=>id==="brouillons")?.[1].services;
+  const cleAleatoire=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,"0")).join("");
   let numero=0;
 
   function transaction(d) {
@@ -467,12 +470,16 @@ const PlanSQL={
     if (d.occupe || d.operation) throw Error(d.titre+" · "+t.travail);
     if (d.incertain) await verifier(d);
     if (d.incertain) throw Error(d.titre+" · "+t.incertain);
-    if (!modifie(d) && !d.transaction) return true;
+    // Le brouillon n'est oublié qu'après accord de tous les documents : une fermeture annulée
+    // par un autre onglet le conserve.
+    const service=brouillons(), oublier=()=>service.oublier(d.suivi.cle);
+    if (!modifie(d) && !d.transaction) return service ? oublier : true;
     const choix=await demander(d);
     if (choix===null) return false;
-    if (!choix) return true;
+    if (!choix) return service ? oublier : true;
     return async ()=>{
       if (!await executer(d,false,choix) || d.transaction) throw Error(d.titre+" · "+(d.erreur||t.echec));
+      if (service) await oublier();
     };
   }
   function depart(d) {
@@ -643,6 +650,7 @@ const PlanSQL={
         if (await modifierObjet(d.contexte,d.vue,"modifier",sql)) {
           d.initial=sql;
           d.precedent=false;
+          brouillons()?.changer(d.suivi);
         }
         return;
       }
@@ -679,6 +687,7 @@ const PlanSQL={
       d.chemin=r.chemin;
       if (!d.renomme) d.titre=r.nom;
       d.contexte.titreDocument(d.doc,r.nom);
+      brouillons()?.changer(d.suivi);
     } catch (e) { d.erreur=e.message; }
     finally { d.operation=false; d.actualiser(); }
   }
@@ -735,7 +744,9 @@ const PlanSQL={
         h("div",{class:"req-sortie"},d.bilan || d.plan ? resultats(d) : h("div",{class:"req-aide"},d.vue?t.aideVue:t.disposition))));
   }
 
-  async function ouvrir(contexte,objet,{limite=1000,compter=false,script,vue=false,texte}={}) {
+  // brouillon:{fichier,titre} : texte restauré, compté comme modifié, rattaché à son fichier et
+  // titré par le nom de ce fichier, sinon par l'ancien titre de l'onglet.
+  async function ouvrir(contexte,objet,{limite=1000,compter=false,script,vue=false,texte,brouillon}={}) {
     if (!contexte.disponible()) return;
     const lecture=objet && !script && !vue;
     // Une table système (sqlite_master…) n’a pas de colonnes au catalogue : lecture par *.
@@ -757,10 +768,15 @@ const PlanSQL={
       await contexte.api(route+"fermer",identifiants);
       return;
     }
-    const titre=vue?T.view+" · "+objet.nom:t.titre+" "+(++numero)+" · "+onglet.nom;
-    const d={contexte,actualiser:contexte.actualiserDocument,identifiants,titre,initial,plafond:"",
-      drop:script==="DROP"?{nom:objet.nom,type:objet.type,sql:initial}:null,
+    const fichierBrouillon=brouillon?.fichier || undefined;
+    const titre=vue?T.view+" · "+objet.nom:fichierBrouillon?fichierBrouillon.split("\\").pop():
+      brouillon?.titre || t.titre+" "+(++numero)+" · "+onglet.nom;
+    const d={contexte,actualiser:contexte.actualiserDocument,identifiants,titre,initial:brouillon?"":initial,plafond:"",
+      drop:script==="DROP"?{nom:objet.nom,type:objet.type,sql:initial}:null,chemin:fichierBrouillon,
       vue:vue?objet:null,genere:!!(lecture && limite && !compter),hauteur:40};
+    d.suivi={cle:cleAleatoire(),api:contexte.api,texte:()=>d.editeur.texte(),modifie:()=>modifie(d),
+      base:()=>d.contexte.session.chemin,lectureSeule:()=>!!d.contexte.session.lectureSeule,
+      titre:()=>d.titre,fichier:()=>d.chemin||""};
     d.editeur=creerEditeur(initial,()=>{
       // Ne pas reconstruire l’explorateur et les grilles à chaque frappe.
       const changement=modifie(d);
@@ -769,6 +785,7 @@ const PlanSQL={
         d.erreur="";
         d.actualiser();
       }
+      brouillons()?.changer(d.suivi);
     },{libelle:t.editeur,aide:t.aide,catalogue:()=>d.schemaVu||d.contexte.schema||[],selection:({debut,fin})=>{
       const active=fin>debut;
       if (active!==d.selection) { d.selection=active; d.actualiser(); }
@@ -776,6 +793,8 @@ const PlanSQL={
     d.doc=contexte.ouvrirDocument("sql",{id:onglet.id,titre,donnees:d,objet:objet??null});
     d.editeur.aller(0);
     if (lecture) await executer(d);
+    // Texte restauré : son nouveau brouillon est écrit tout de suite ; la promesse dit s'il l'est.
+    if (brouillon) return brouillons()?.changer(d.suivi,true);
   }
   // ---------------------------------------------------------------- Historique
   // Le serveur note chaque exécution de la fenêtre SQL ; ce document la relit et la filtre.
@@ -888,9 +907,11 @@ const PlanSQL={
       {groupe:10,ordre:10,visible:c=>!!c.colonne,libelle:t.copierNom,icone:"copier",
         executer:c=>navigator.clipboard.writeText(c.colonne.nom)}],
     reglages:[{groupe:t.titreReglages,libelle:t.reglageDestructions,valeur:confirmationActive,changer:reglerConfirmation}],
+    // Pour les autres modules : reprendre un texte dans une nouvelle fenêtre SQL de la base du contexte.
+    services:{ouvrirTexte:(contexte,texte,{brouillon}={})=>ouvrir(contexte,null,{texte,brouillon})},
     onglets:{sql:{titre:t.titre,icone:"requete",rendre,etat,clavier,avantFermeture,
       renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },
-      liberer:d=>{ clearTimeout(d.minuterieCurseur); d.curseur=null; return appel(d,"fermer"); },depart},
+      liberer:d=>{ clearTimeout(d.minuterieCurseur); d.curseur=null; brouillons()?.oublier(d.suivi.cle); return appel(d,"fermer"); },depart},
       historique:{titre:t.historique,icone:"historique",rendre:rendreHistorique,liberer:x=>{ historiques.delete(x.cle); }}}
   });
 }

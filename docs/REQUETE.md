@@ -38,7 +38,7 @@ La liste s’ouvre après un point ou dès deux caractères. **Ctrl+Espace** l�
 
 Chaque exécution d’une fenêtre SQL est notée : l’instruction réellement exécutée (texte entier, sélection ou instruction courante), la base, la date, la durée, le nombre de lignes lues ou la première erreur. Les validations et annulations de transaction le sont aussi ; le plan estimé (Ctrl+L), qui n’exécute rien, ne l’est pas. **Historique** dans la barre d’outils ouvre la liste, la plus récente en tête et limitée par défaut à la base active ; **Toutes les bases** élargit la liste, le champ de filtre cherche dans le texte SQL. **Ouvrir** ou un double-clic reprend la requête dans un nouvel onglet sans l’exécuter ; **Copier** la place dans le presse-papiers. **Vider l’historique** efface tout après confirmation.
 
-Le fichier est `%LOCALAPPDATA%\PS-SQLITE\historique.jsonl`, une ligne JSON par exécution, commun à toutes les instances. Il garde les 5 000 dernières entrées ; un texte de plus de 100 000 caractères y est tronqué. Il contient le texte SQL tel quel, valeurs littérales comprises : lancez le script avec `-SansHistorique` pour ne rien écrire. La variable d’environnement `PSSQLITE_HISTORIQUE` désigne un autre fichier, ce que font les essais automatiques et le banc.
+Le fichier est `%LOCALAPPDATA%\PS-SQLITE\historique.jsonl`, une ligne JSON par exécution, commun à toutes les instances. Il garde les 5 000 dernières entrées ; un texte de plus de 100 000 caractères y est tronqué. Il contient le texte SQL tel quel, valeurs littérales comprises : lancez le script avec `-SansHistorique` pour ne rien écrire (ce paramètre coupe aussi les [brouillons](#brouillons)). La variable d’environnement `PSSQLITE_HISTORIQUE` désigne un autre fichier, ce que font les essais automatiques et le banc.
 
 **Ouvrir** charge un fichier SQL dans la requête active après accord si le texte a changé. La connexion et une éventuelle transaction restent ouvertes. **Enregistrer** ou Ctrl+S écrit le texte entier en UTF-8 sans BOM. Au premier enregistrement ou avec **Enregistrer sous…** (Ctrl+Maj+S), choisissez un dossier et saisissez le nom complet avec son extension `.sql` ou `.txt`. Le serveur demande confirmation avant chaque remplacement. Même sur une base en lecture seule, vous pouvez enregistrer le texte dans un fichier local accessible en écriture.
 
@@ -267,9 +267,59 @@ La croix de l’onglet, **Fermer la base** et **Quitter** demandent une décisio
 
 **Fermer la base** laisse le serveur disponible. **Quitter** demande l’arrêt du serveur PowerShell pour toutes les pages. Si une transaction reste ouverte dans une autre connexion, le serveur refuse et les onglets restent accessibles. Terminez la transaction depuis la page ou le client qui l’a ouverte. Si un travail reste actif sur le serveur, attendez sa fin et réessayez. Après accord, la page affiche « PS-SQLITE est arrêté. Vous pouvez fermer cet onglet. ».
 
-En cas de fermeture directe de la page ou de rechargement, le navigateur contrôle l’avertissement natif et ses boutons. Utilisez **Quitter** pour disposer des trois choix. Si vous confirmez le départ dans le navigateur, la page demande la fermeture de ses connexions sans validation. Cet envoi peut échouer, notamment si le processus est arrêté brutalement.
+En cas de fermeture directe de la page ou de rechargement, le navigateur contrôle l’avertissement natif et ses boutons. Utilisez **Quitter** pour disposer des trois choix. Si vous confirmez le départ dans le navigateur, la page demande la fermeture de ses connexions sans validation. Cet envoi peut échouer, notamment si le processus est arrêté brutalement. Le texte des onglets modifiés reste en [brouillon](#brouillons) et vous est proposé au chargement suivant.
 
 Sans signal de présence pendant 30 minutes par défaut, le serveur s’arrête dès qu’il n’y a plus de transaction ni de travail en cours. Une transaction restée ouverte empêche cet arrêt, même si sa page a disparu. Ctrl+C force la fermeture et annule les transactions restantes. Consultez les [options d’arrêt du serveur](API.md#arrêter-le-serveur) pour adapter le délai ou le désactiver.
+
+## Brouillons
+
+Le texte d’une fenêtre SQL modifiée est copié sur le disque deux secondes après la dernière frappe, pour survivre à une fermeture de la page, à une panne du navigateur ou à l’arrêt du serveur. Rien n’est restauré d’office : au chargement suivant de la page, s’il reste des brouillons, le document **Brouillons récupérés** s’ouvre et vous décidez onglet par onglet.
+
+### Principe
+
+Un onglet a un brouillon tant que son texte diffère du texte initial (ouvert, enregistré ou généré) et n’est pas vide ni fait seulement de blancs. Le brouillon garde le texte, le chemin de la base, son mode de lecture, le titre de l’onglet et le fichier `.sql` éventuel. Il est réécrit à chaque changement, deux secondes après la dernière frappe ; les écritures d’un même onglet partent l’une après l’autre. Il est supprimé quand le texte revient à l’état initial ou devient vide, par exemple après **Enregistrer** ou **Ouvrir**, et à la fermeture de l’onglet : fermeture sans enregistrer, validation ou annulation de sa transaction, fermeture de la base, **Quitter**. Une fermeture annulée par **Ne pas fermer** sur un autre onglet ne supprime rien. En revanche, si la fermeture échoue après ces décisions (validation refusée sur un autre onglet, arrêt refusé par le serveur), les onglets déjà traités restent ouverts sans brouillon jusqu’à leur changement suivant.
+
+Chaque carte du document **Brouillons récupérés** indique le titre de l’onglet, la base (chemin complet en infobulle) et sa lecture seule éventuelle, la date de la dernière écriture, le fichier `.sql` s’il y en avait un et les six premières lignes du texte.
+
+| Commande | Effet |
+| --- | --- |
+| **Restaurer** | Ouvre la base dans le mode noté, ou reprend la session déjà ouverte sur le même chemin, sans tenir compte de la casse, dans son mode à elle. Le texte revient dans une nouvelle fenêtre SQL, comptée comme modifiée (astérisque), rattachée au fichier `.sql` éventuel et titrée par son nom, sinon par l’ancien titre de l’onglet. Le brouillon de ce nouvel onglet est écrit tout de suite ; l’ancien n’est retiré qu’ensuite. |
+| **Copier le texte** | Place le texte dans le presse-papiers, sans rien retirer. |
+| **Ignorer** | Supprime définitivement le brouillon. |
+| **Tout restaurer**, **Tout ignorer** | Traitent les cartes restantes l’une après l’autre. **Tout ignorer** demande confirmation. |
+
+Si la base ne peut pas être ouverte (fichier déplacé ou supprimé, par exemple) ou si l’écriture du nouveau brouillon échoue, l’ancien brouillon reste et l’erreur s’affiche sur sa carte : copiez le texte ou ignorez-le. Un brouillon abîmé est signalé comme illisible et ne peut qu’être ignoré. Un brouillon laissé dans la liste est proposé de nouveau au chargement suivant.
+
+Un onglet de vue (**Modifier la vue…**) a aussi son brouillon, mais il revient comme fenêtre SQL ordinaire, sous son titre « Vue · nom » : le texte `CREATE VIEW` n’est plus relié à la vue et **Enregistrer** l’écrit dans un fichier. Pour l’appliquer, recopiez-le dans **Modifier la vue…** de cette vue.
+
+### Dossier et durée de vie
+
+Les brouillons sont rangés dans `%LOCALAPPDATA%\PS-SQLITE\brouillons`, un fichier JSON par onglet, nommé `<instance>_<processus>_<démarrage>_<page>_<onglet>.json` : l’instance, tirée une fois par processus PowerShell (un serveur relancé dans la même console garde la sienne), le numéro et l’heure de démarrage de ce processus, la page du navigateur, tirée à chaque chargement, et la clé aléatoire de l’onglet. Chaque écriture passe par un fichier temporaire `.json.tmp` du même dossier, qui remplace ensuite le brouillon : un brouillon n’est jamais à moitié écrit. Dès son premier brouillon, un serveur en marche tient aussi le fichier `<instance>_<processus>_<démarrage>.verrou`, effacé à son arrêt ou à la fin du processus. Comme l’historique, un brouillon contient le SQL tel quel, valeurs littérales comprises. `-SansHistorique` coupe aussi les brouillons : rien n’est écrit et la page n’envoie rien. La variable d’environnement `PSSQLITE_BROUILLONS` désigne un autre dossier, ce que font les essais automatiques et le banc.
+
+Quand une page lit la liste, les brouillons de pages fermées dont la dernière écriture date de plus de 30 jours sont supprimés au lieu d’être proposés, ainsi que les fichiers temporaires de plus d’un jour et les verrous laissés par un processus disparu, par exemple lors d’un arrêt brutal de Windows. Un fichier dont le nom n’est ni celui d’un brouillon ni celui d’un verrou n’est jamais touché.
+
+### Présence : quels brouillons sont proposés
+
+Une page ne voit jamais ses propres brouillons, ni ceux d’une autre page encore ouverte. Une page compte comme ouverte tant qu’elle a signalé sa présence depuis moins de 120 secondes et n’est pas partie. Une page qui a au moins un brouillon le signale toutes les 30 secondes, et aussi au retour au premier plan ou depuis le cache de navigation. Quand elle se ferme ou se recharge, elle envoie ses derniers changements puis son départ ; une page mise en cache de navigation ne part pas.
+
+Au chargement, la page reçoit les brouillons des pages parties ou silencieuses depuis 120 secondes de ce serveur, et ceux d’une autre instance de PS-SQLITE arrêtée : son processus n’existe plus, reconnu par son numéro et son heure de démarrage, ou son serveur n’a plus de verrou, par exemple dans une console restée ouverte après Ctrl+C, **Quitter** ou l’arrêt automatique. Les brouillons d’une autre instance encore en marche restent réservés à ses pages. Le serveur refuse de retirer le brouillon d’une page encore ouverte. Une page déjà chargée ne reçoit pas les brouillons d’une page fermée ensuite : ils attendent le chargement suivant.
+
+### Limites
+
+- Un texte dont le corps JSON d’écriture dépasserait 1 000 000 d’octets, soit un peu moins d’un million de caractères sans accent, n’a pas de brouillon, et l’ancien est supprimé : enregistrez-le dans un fichier.
+- À la fermeture de la page, les changements pas encore écrits partent en `keepalive`. Le navigateur limite ces envois à 64 Kio en tout : la page n’envoie que ceux qui tiennent sous 60 000 octets avec le départ. Un onglet plus long garde son brouillon précédent, sans la frappe qui a suivi sa dernière écriture. La livraison de ces envois n’est pas garantie.
+- L’écriture attend une pause de deux secondes : pendant une frappe continue, rien n’est écrit. Après une panne du navigateur ou du serveur, la frappe qui a suivi la dernière pause est perdue.
+- Après une panne du navigateur, ou un départ qui n’est pas parvenu au serveur, la page précédente compte encore comme ouverte jusqu’à 120 secondes après son dernier signal : ses brouillons ne sont proposés qu’à un chargement postérieur. Rechargez alors la page deux minutes plus tard.
+- Un onglet de navigateur mis en veille ou gelé ne signale plus sa présence : au-delà de 120 secondes, ses brouillons sont proposés aux pages qui se chargent, alors qu’il est encore ouvert. **Restaurer** en crée une copie ; **Ignorer** supprime le fichier, que l’onglet réécrit à son changement suivant.
+- Une écriture qui échoue, par exemple serveur injoignable, n’interrompt rien et n’est pas signalée : elle est retentée au changement suivant de l’onglet. Seul l’échec de la lecture de la liste au chargement s’affiche, dans l’alerte commune.
+- Après un arrêt du serveur, la page restée ouverte ne peut plus rien écrire. Ouvrez le lien du serveur relancé : les brouillons de l’instance arrêtée y sont proposés. Un serveur relancé dans la même console reprend la même instance : il attend comme d’habitude 120 secondes de silence de la page restée ouverte.
+
+### Écarts au cahier des charges
+
+- Le cahier des charges prévoyait le stockage dans la base de l’outil. Cette base n’existe pas encore : les brouillons sont des fichiers JSON dans le profil de l’utilisateur, comme l’historique est déjà un fichier.
+- Le cahier des charges prévoyait une sauvegarde toutes les 30 secondes. Le brouillon est écrit deux secondes après la dernière frappe : aucune écriture tant que rien ne change, mais aucune non plus pendant une frappe continue.
+
+Ces deux écarts ont été décidés par le superviseur du projet. La restauration reste proposée onglet par onglet, comme le prévoyait le cahier, avec en plus **Tout restaurer** et **Tout ignorer**.
 
 ## Repères techniques
 

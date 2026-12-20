@@ -210,8 +210,9 @@ function Add-Cas($Base,$Objet,$Action,$Statut,$Attendu,$Obtenu,$Message,$Requete
     if ($Statut -eq 'KO') { Write-Host "KO  $Base · $Objet · $Action : attendu $Attendu, obtenu $Obtenu $Message" }
 }
 
-# Le banc n'écrit pas dans l'historique des requêtes de l'utilisateur.
+# Le banc n'écrit ni dans l'historique des requêtes ni dans les brouillons de l'utilisateur.
 $env:PSSQLITE_HISTORIQUE = Join-Path $Sortie "historique-$Configuration.jsonl"
+$env:PSSQLITE_BROUILLONS = Join-Path $Sortie "brouillons-$Configuration"
 $serveur = Start-PsSqliteEssai -Port $Port -Base '' -Script $Script
 $racine = "http://localhost:$Port"
 $poignee = [Net.Http.HttpClientHandler]::new()

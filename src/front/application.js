@@ -212,6 +212,7 @@ function contexteModule(module, cible={session:active}, doc, depuisMenu=false) {
       return schema;
     },
     televerser: (fichier,id=session?.id)=>api("televerser?id="+encodeURIComponent(id || ""),fichier,true),
+    ouvrirBase: (chemin,lectureSeule,autre)=>ouvrirBase(chemin,lectureSeule,autre || module),
     ouvrirDocument: (type,options={})=>ouvrirDocument(module,type,{objet:depuisMenu?cible.objet:null,...options},options.associerSession===false ? null : session),
     fermerDocument: (id=doc?.id)=>fermerDocument(id)
   };
@@ -448,6 +449,26 @@ async function ouvrir(p, creer=false) {
   memoriser([s.chemin,...recents.filter(x => x!==s.chemin)].slice(0,10));
   if (creer) nouveau="";
   await choisir(s);
+}
+// Pour un module : reprend la session déjà ouverte sur ce chemin (casse ignorée) ou ouvre la base,
+// la rend active et renvoie le contexte du module pour cette session.
+async function ouvrirBase(chemin,lectureSeule,module) {
+  if (ouverture || attente || fermeture) throw Error(T.indisponible);
+  const cle=String(chemin).toLowerCase();
+  let s=sessions.find(x=>String(x.chemin).toLowerCase()===cle);
+  if (!s) {
+    ouverture=true;
+    try { s=await api("ouvrir",{chemin,lectureSeule:!!lectureSeule || !!cap.lectureSeule}); }
+    finally { ouverture=false; }
+    sessions.push(s);
+    memoriser([s.chemin,...recents.filter(x => x!==s.chemin)].slice(0,10));
+  }
+  // Comme action() pour les commandes du socle : une lecture du schéma en échec ne bloque pas la page.
+  if (active!==s) {
+    try { await choisir(s); }
+    catch (e) { attente=false; rendre(); throw e; }
+  }
+  return contexteModule(module,{session:s});
 }
 async function fermer(quitter=false) {
   if (attente || fermeture || ouverture) return;
@@ -885,11 +906,23 @@ function rendre() {
   }
 }
 
+// Crochet demarrer des modules, une fois après le chargement initial, sans l'attendre : une
+// erreur d'un module s'affiche sans interrompre le chargement ni les autres modules.
+function demarrerModules() {
+  for (const [module,definition] of PSModules.modules()) {
+    if (typeof definition.demarrer!=="function") continue;
+    const signaler=e=>{ erreur=e?.message || String(e); rendre(); };
+    try { Promise.resolve(definition.demarrer(contexteModule(module))).catch(signaler); }
+    catch (e) { signaler(e); }
+  }
+}
+
 action(async()=>{
   signalerPresence();
   [cap,sessions]=await Promise.all([api("capacites"),api("sessions")]);
   ro=cap.lectureSeule;
   if (typeof EditeurSQL!=="undefined") EditeurSQL.completer(cap.function_list);
   if (sessions.length) memoriser([...new Set([...sessions.map(s=>s.chemin),...recents])].slice(0,10));
-  await (sessions.length ? choisir(sessions[0]) : accueil());
+  try { await (sessions.length ? choisir(sessions[0]) : accueil()); }
+  finally { demarrerModules(); }
 })();
