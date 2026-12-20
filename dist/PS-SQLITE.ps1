@@ -9,8 +9,8 @@
 # ==============================================================
 #  Script      : PS-SQLITE (application web locale)
 #  Description : Équivalent de SSMS pour la SQLite intégrée à Windows
-#  Version     : 0.8.0
-#  Date        : 2026-12-19
+#  Version     : 0.9.0
+#  Date        : 2026-12-20
 #  Auteur      : Eric Guiffault (eric@guiffault.com)
 #  Société     : CL SASU
 # --------------------------------------------------------------
@@ -19,6 +19,18 @@
 #  Dépendances   : aucune à installer
 #                  embarqués : Preact 10.29.8 (MIT), htm 3.1.1 (Apache-2.0)
 # --------------------------------------------------------------
+#  NOUVEAUTÉS v0.9.0 :
+#    REQ2 : Fenêtre SQL : confirmation avant DELETE ou UPDATE sans WHERE,
+#           DROP et VACUUM ; plan d'exécution estimé (Ctrl+L) ; lire la
+#           suite d'un résultat plafonné ; brouillons gardés sur le disque.
+#    GRIL2 : Grille : tri multi-colonnes et filtres par colonne.
+#    OBJ1 : Propriétés des objets et de la base ; recherche dans le schéma.
+#    IDX1 : Concepteur d'index et rapport des index redondants.
+#    TAB1 : Concepteur de table : création, modification par ALTER ou par
+#           reconstruction en 12 étapes, copie de sécurité avant.
+#    MAINT1 : Maintenance : intégrité, ANALYZE, REINDEX, VACUUM, VACUUM INTO,
+#             checkpoint WAL.
+#    SCRIPT1 : Génération des scripts de la base, schéma et données.
 #  NOUVEAUTÉS v0.8.0 :
 #    EDIT1 : Éditeur SQL : rechercher, remplacer, atteindre une ligne (Ctrl+F,
 #            Ctrl+H, Ctrl+G, F3), commenter (Ctrl+K puis C ou U, Ctrl+/),
@@ -54,12 +66,13 @@
 #    v0.0.0  2026-12-16  Socle : serveur local, interop winsqlite3, modules (J0)
 #    v0.1.0  2026-12-16  Import CSV dans l'interface et en ligne de commande (J1)
 #    v0.2.0  2026-12-16  Concepteur de requête et jointures proposées (J2)
-#    v0.3.0  2026-12-16  Fenêtre de requête SQL, grille éditable, arrêt propre (J3)
-#    v0.4.0  2026-12-17  Onglets, concepteur visuel, éditeur SQL, menus SSMS (J4)
-#    v0.5.0  2026-12-18  Compatibilité Windows 10, erreurs visibles (J5)
-#    v0.6.0  2026-12-18  Explorateur complet, en-tête et À propos (J6)
-#    v0.7.0  2026-12-19  Autocomplétion, historique des requêtes, banc de test (J7)
-#    v0.8.0  2026-12-19  Outils de l'éditeur, copie de la grille, sauvegarde (J8)
+#    v0.3.0  2026-12-16  Fenêtre de requête SQL, grille éditable, arrêt propre (L3)
+#    v0.4.0  2026-12-17  Onglets, concepteur visuel, éditeur SQL, menus SSMS (L4)
+#    v0.5.0  2026-12-18  Compatibilité Windows 10, erreurs visibles (L5)
+#    v0.6.0  2026-12-18  Explorateur complet, en-tête et À propos (L6)
+#    v0.7.0  2026-12-19  Autocomplétion, historique des requêtes, banc de test (L7)
+#    v0.8.0  2026-12-19  Outils de l'éditeur, copie de la grille, sauvegarde (L8)
+#    v0.9.0  2026-12-20  Concepteurs de table et d'index, maintenance, scripts (L9)
 # --------------------------------------------------------------
 #  Fichier produit par build\Assembler.ps1 : modifier les sources dans src\.
 #  Aide complète : Get-Help .\PS-SQLITE.ps1 -Full
@@ -210,7 +223,7 @@ Importe clients.csv dans une nouvelle table clients, séparateur et encodage dé
 Exécute la requête enregistrée ca.sql et écrit son résultat dans ca.csv.
 
 .NOTES
-PS-SQLITE v0.8.0 du 2026-12-19
+PS-SQLITE v0.9.0 du 2026-12-20
 Eric Guiffault (eric@guiffault.com), CL SASU
 #>
 param([ValidateRange(1,65535)][int]$Port=8780,
@@ -1120,8 +1133,8 @@ using System.IO;
 // l'en-tête du script, la page « À propos », la console et la barre de l'application.
 public static class Produit {
     public const string Nom = "PS-SQLITE";
-    public const string Version = "0.8.0";
-    public const string Date = "2026-12-19";
+    public const string Version = "0.9.0";
+    public const string Date = "2026-12-20";
     public const string Description = "Équivalent de SSMS pour la SQLite intégrée à Windows";
     public const string Auteur = "Eric Guiffault";
     public const string Courriel = "eric@guiffault.com";
