@@ -69,6 +69,14 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/modules/brouillons/retirer` | `{id}` d’un brouillon reçu dans la liste | `{}`, ou 400 si sa page est encore ouverte |
 | `POST /api/modules/sauvegarde/lancer` | `{id, chemin, travail, verifier?, compresser?, remplacer?}` ; `travail` : 16 à 64 chiffres hexadécimaux minuscules choisis par le client | Si le fichier existe sans `remplacer` : `{confirmer:true, chemin}`. Sinon flux NDJSON : `{etape:"copie", pages, total}` au plus toutes les 150 ms, `{etape:"verification"}`, `{etape:"compression"}`, puis `{fin:true, messages:[], chemin, octets, pages, taillePage, compresse, dureeMs, verification?}` ou `{messages:[], erreur, interrompue}` |
 | `POST /api/modules/sauvegarde/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune sauvegarde de ce nom n’est en cours |
+| `POST /api/modules/maintenance/etat` | `{id}` | État de la base pour le document de maintenance, voir [Maintenance](#maintenance) |
+| `POST /api/modules/maintenance/integrite` | `{id, travail, controle, maximum?}` | Flux NDJSON du contrôle d’intégrité, permis en lecture seule |
+| `POST /api/modules/maintenance/statistiques` | `{id, travail, action, type?, nom?}` | Flux NDJSON d’ANALYZE, de `PRAGMA optimize` ou de REINDEX |
+| `POST /api/modules/maintenance/vacuum` | `{id, travail, accord:true, autoVacuum?}` | Flux NDJSON du VACUUM, ou 409 si une transaction est ouverte sur la base |
+| `POST /api/modules/maintenance/vacuum-into` | `{id, travail, chemin, remplacer?}` | `{confirmer:true, chemin}` si le fichier existe sans `remplacer`, sinon flux NDJSON de VACUUM INTO |
+| `POST /api/modules/maintenance/vacuum-incremental` | `{id, travail, pages?}` | Flux NDJSON de `PRAGMA incremental_vacuum` |
+| `POST /api/modules/maintenance/checkpoint` | `{id, travail, mode}` | Flux NDJSON de `PRAGMA wal_checkpoint` |
+| `POST /api/modules/maintenance/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune opération de maintenance de ce nom n’est en cours |
 | `POST /api/modules/proprietes/objet` | `{id, type, nom}` ; `type` : `table`, `view`, `index`, `trigger` ou `systeme` | Propriétés de l’objet de `main`, ou `{disparu:true, …}` : voir [Propriétés](#propriétés) |
 | `POST /api/modules/proprietes/base` | `{id}` | Fichiers, version, lecture seule et PRAGMA de la base |
 | `POST /api/modules/proprietes/mesurer` | `{id, type, nom, mesure, travail}` ; `mesure` : `lignes` ou `taille` ; `travail` comme pour la sauvegarde | Comptage ou taille `dbstat` sur une connexion enfant, `{interrompu:true}` après un arrêt |
@@ -351,6 +359,57 @@ Les trois premières actions sont accessibles en lecture seule. Pour tester une 
 Un premier appel d’écriture retourne `{confirmer:true, accord, dependances, lignes}`. Le nombre `lignes` est renseigné pour la suppression d’une table et vaut `null` autrement. Affichez la cible, le nouveau nom éventuel, les dépendances et le nombre de lignes avant de demander l’accord explicite de l’utilisateur. En cas de refus, arrêtez-vous. Après accord, répétez la demande avec le jeton `accord`. Seule la dernière proposition de cette connexion est en attente. Le serveur compare la demande, la version du schéma, les dépendances et le comptage sous `BEGIN IMMEDIATE`. Un écart donne une nouvelle proposition à confirmer. Aucun verrou n’est conservé pendant la décision. Une réussite renvoie `{confirmer:false}` après COMMIT. Une erreur entraîne un retour arrière. Relisez le schéma après réussite.
 
 Le remplacement d’une vue conserve ses déclencheurs attachés. Le renommage d’une table s’appuie sur ALTER TABLE. Pour une table, la liste des dépendances inclut les clés étrangères entrantes de `main` et leur action ON DELETE. Le repérage des citations dans les vues et déclencheurs est lexical et direct.
+
+## Maintenance
+
+Les routes du module `maintenance` reçoivent des POST JSON authentifiés et portent sur le schéma `main` de la base désignée par `id`, la session de l’explorateur. Le guide d’utilisation est [MAINTENANCE.md](MAINTENANCE.md). Chaque opération ouvre sa propre connexion au fichier de la base, sur un thread à part, hors de la file de la session : elle ne bloque ni `/api/executer` ni les fenêtres de requête. `travail` est un identifiant de 16 à 64 chiffres hexadécimaux minuscules choisi par le client ; `interrompre` l’utilise pour arrêter l’opération.
+
+| Champ | Valeurs |
+| --- | --- |
+| `controle` | `quick_check`, `integrity_check` ou `foreign_key_check` |
+| `maximum` | Entier de 1 à 10 000, 100 par défaut : argument de `quick_check` et d’`integrity_check`, nombre maximal de lignes de `foreign_key_check` |
+| `action` | `analyze`, `optimize` ou `reindex`. Sans `nom`, toute la base. Avec `nom` et `type` (`table` ou `index`), cet objet seul, sauf pour `optimize`. Une table virtuelle est refusée dans le bilan |
+| `accord` | `true` obligatoire pour `vacuum`, après confirmation de l’utilisateur |
+| `autoVacuum` | `none`, `full` ou `incremental`, appliqué au fichier réécrit par ce VACUUM. Absent : inchangé |
+| `chemin`, `remplacer` | Destination de VACUUM INTO, avec les règles de la sauvegarde : chemin local, extension `.sqlite`, `.sqlite3`, `.db`, `.db3` ou `.bak`, ni la base ni ses fichiers `-wal`, `-shm`, `-journal`, dossier existant. Si `confirmer` vaut vrai, recueillez l’accord de l’utilisateur avant de renvoyer la demande avec `remplacer:true` |
+| `pages` | Entier de 0 à 2 147 483 647, 0 par défaut : toutes les pages libres |
+| `mode` | `PASSIVE`, `FULL`, `RESTART` ou `TRUNCATE`, en majuscules |
+
+| Statut HTTP | Motif du refus avant le début du flux |
+| --- | --- |
+| 400 | Entrée invalide, VACUUM sans accord, VACUUM INTO avant SQLite 3.27 ou destination interdite |
+| 403 | Écriture demandée en lecture seule, au niveau de la session ou du serveur |
+| 404 | Session introuvable |
+| 409 | VACUUM demandé pendant une transaction ouverte dans l’explorateur ou dans une fenêtre de requête sur le même fichier |
+
+`etat` répond en JSON : `chemin`, `version`, `lectureSeule`, `vacuumInto` et `motifVacuumInto`, `transaction` (motif de refus du VACUUM ou `null`), `octets` et `octetsWal` (tailles des fichiers, `null` si absents), `espaceLibre` sur le disque de la base, `dossierTemporaire` et `espaceTemporaire`, puis les mesures lues par une connexion en lecture seule : `taillePage`, `pages`, `pagesLibres`, `autoVacuum` (`none`, `full` ou `incremental`), `journal` (valeur de `journal_mode` en minuscules), `stat1` et `stat4` (lignes de `sqlite_stat1` et `sqlite_stat4`, `null` si la table n’existe pas), `tables` et `index`. Une base illisible garde les tailles et ajoute `erreur` et `code`.
+
+La route `interrompre` et la demande de confirmation pour un remplacement renvoient aussi du JSON simple. Les six opérations renvoient en HTTP 200 un flux segmenté de type `application/x-ndjson`, avec un objet JSON UTF-8 par ligne.
+- `{"etape":"<opération>","ecouleMs":…}` dès l’ouverture de la connexion dédiée, au plus une seconde après la demande, puis chaque seconde ;
+- un bilan final, qui porte `messages` (toujours vide), `operation` et `dureeMs`. En cas de succès, `fin:true` et les champs de l’opération, avec `arretTardif:true` si un arrêt est arrivé après la validation par SQLite (l’opération est alors allée à son terme). Sinon, `erreur`, `interrompue` et, pour une erreur SQLite, `code` et `codeEtendu`. Une interruption porte `interrompue:true` et, en général, le code 9. SQLITE_BUSY (code 5) signale un verrou tenu plus de 5 secondes par une autre connexion.
+
+Vérifiez `fin` avant de conclure au succès. Un flux sans bilan est incomplet. Par exemple, la présence à destination d’un fichier `-journal`, `-wal` ou `-shm` empêche la livraison de la copie et produit un bilan d’erreur en HTTP 200, même avec `remplacer:true`. Le champ `operation` vaut le contrôle (`quick_check`…), l’action (`analyze`, `optimize`, `reindex`), `vacuum`, `vacuum-into`, `vacuum-incremental` ou `checkpoint`.
+
+| Opération | Champs du bilan de succès |
+| --- | --- |
+| Contrôles | `controle`, `maximum`, `nombre`, `tronque` (limite atteinte) et `problemes`. Un problème d’`integrity_check` ou de `quick_check` porte `message` et `nature` (`structure`, `index`, `nul`, `type`, `check`, `pages`, `illisible` ou `autre`), avec selon le cas `objet`, `type` (`table` ou `index`), `table` et `colonne`. Une ligne orpheline de `foreign_key_check` porte `nature:"cle"`, `table`, `rowid` (`null` pour une table WITHOUT ROWID), `parent`, `fkid`, `colonnes`, `references` (un élément `null` désigne la clé primaire de la table parente) et `valeurs` de la ligne fautive ; une clé étrangère incohérente donne `nature:"schema"` et `message` |
+| `analyze`, `optimize`, `reindex` | `action`, `stat1`, `stat4`, `statCreees` (vrai si `sqlite_stat1` vient d’être créée) ; pour un objet, `objet`, `type` et `table` ; pour `reindex`, `index` (nombre d’index reconstruits) ; pour `optimize`, `analyses` (instructions ANALYZE exécutées par SQLite) et `indexExamines` ; pour ANALYZE d’un objet, `lignesStat1` et `lignesStat4` |
+| `vacuum` | `avant`, `apres` et `journal` |
+| `vacuum-into` | `chemin`, `source` (mesures de la base) et `copie` (`chemin`, `octets`, `taillePage`, `pages`, `pagesLibres`, `journal`) |
+| `vacuum-incremental` | `pagesDemandees`, `avant`, `apres` et `journal` ; une base dont `auto_vacuum` ne vaut pas INCREMENTAL donne un bilan d’erreur |
+| `checkpoint` | `mode`, `bloque` (0 ou 1), `trames` (trames du journal), `recopiees` (trames recopiées dans la base), `octetsWalAvant`, `octetsWalApres`, `octets`, `taillePage` ; une base hors WAL donne un bilan d’erreur |
+
+Les mesures `avant`, `apres` et `source` contiennent `taillePage`, `pages`, `pagesLibres`, `autoVacuum`, `octets` et `octetsWal`.
+
+Exemple de flux d’un VACUUM, avec des durées illustratives
+
+```json
+{"etape":"vacuum","ecouleMs":0}
+{"etape":"vacuum","ecouleMs":1001}
+{"fin":true,"messages":[],"operation":"vacuum","dureeMs":1450,"journal":"delete","avant":{"taillePage":4096,"pages":806,"pagesLibres":775,"autoVacuum":"none","octets":3301376,"octetsWal":null},"apres":{"taillePage":4096,"pages":31,"pagesLibres":0,"autoVacuum":"none","octets":126976,"octetsWal":null}}
+```
+
+`interrompre` demande l’arrêt de l’opération désignée, quelle que soit la base. L’attente d’un verrou et la recopie finale du VACUUM ne s’interrompent pas : l’arrêt prend effet ensuite, ou arrive trop tard (`arretTardif`). Une réponse que le client ne lit plus, par exemple après la fermeture de la page, arrête aussi l’opération au paquet suivant, comme l’arrêt du serveur. En revanche, `/api/fermer` n’arrête pas une opération de maintenance en cours sur la base : demandez d’abord `interrompre`. Deux opérations ne peuvent pas porter le même `travail` en même temps ; la seconde reçoit un bilan d’erreur.
 
 ## Index
 
