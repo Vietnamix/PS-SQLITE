@@ -1,0 +1,30 @@
+.corps-scripts { margin:var(--e-4); padding:var(--e-5); align-self:flex-start; width:min(980px, calc(100% - 2 * var(--e-4)));
+  display:grid; gap:var(--e-4); overflow:auto; }
+.sc-entete { display:grid; gap:var(--e-2); padding-bottom:var(--e-3); border-bottom:1px solid var(--bord); }
+.sc-entete h2 { margin:0; font-size:var(--t-16); overflow-wrap:anywhere; }
+.sc-entete p { margin:0; }
+.sc-source { font-family:var(--police-code); font-size:var(--t-12); overflow-wrap:anywhere; }
+.sc-objets { display:grid; gap:var(--e-2); min-width:0; }
+.sc-objets-entete { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--e-2); }
+.sc-boutons, .sc-actions { display:flex; flex-wrap:wrap; gap:var(--e-2); }
+.sc-categories { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap:var(--e-3); }
+.sc-categorie { gap:var(--e-2); }
+.sc-liste { list-style:none; margin:0; padding:0; display:grid; gap:var(--e-1); max-height:220px; overflow:auto; }
+.sc-liste .case { align-items:flex-start; flex-wrap:wrap; column-gap:var(--e-2); }
+.sc-nom { overflow-wrap:anywhere; min-width:0; }
+.sc-info { font-size:var(--t-11); }
+.sc-vide, .sc-note { margin:0; font-size:var(--t-12); }
+.sc-options { display:grid; min-width:0; grid-template-columns:repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap:var(--e-3); }
+.sc-categories .groupe-champs, .sc-options .groupe-champs { min-width:0; overflow-wrap:anywhere; }
+.sc-options .groupe-champs { gap:var(--e-2); }
+.sc-lignes .saisie { width:120px; }
+.corps-scripts .saisie-groupe > .saisie { flex:1; min-width:0; }
+.sc-progression { display:grid; gap:var(--e-1); }
+.sc-bilan { display:grid; grid-template-columns:max-content 1fr; gap:var(--e-1) var(--e-3); margin:var(--e-2) 0 0; }
+.sc-bilan dt { color:var(--texte-2); }
+.sc-bilan dd { margin:0; overflow-wrap:anywhere; }
+.sc-avertissements { margin:var(--e-2) 0 0; padding-left:var(--e-5); }
+.sc-message { margin:0 0 var(--e-2); overflow-wrap:anywhere; }
+.sc-apercu-bloc { display:grid; gap:var(--e-2); min-width:0; }
+.sc-apercu-entete { display:flex; flex-wrap:wrap; align-items:center; gap:var(--e-2) var(--e-3); }
+.sc-apercu { display:flex; height:min(460px, 60vh); min-width:0; overflow:hidden; border:1px solid var(--bord); border-radius:var(--r-2); }

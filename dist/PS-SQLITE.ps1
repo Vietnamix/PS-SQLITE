@@ -6409,6 +6409,964 @@ public static class Sauvegarde {
 namespace PsSqlite {
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+// Options d'une génération de script (F-159, F-160, F-065). La route du module les renseigne
+// depuis le JSON reçu ; Scripts.Valider les contrôle avant toute lecture de la base.
+public sealed class OptionsScript {
+    public bool Schema = true, Donnees = true, Transaction = true, ClesEtrangeresOff = true, Sequence = true;
+    // « aucun » : CREATE seul ; « si-absent » : CREATE … IF NOT EXISTS ;
+    // « remplacer » : DROP … IF EXISTS de chaque objet, regroupés en tête du script, puis CREATE.
+    public string Existants = "aucun";
+    public int LignesParInsert = 100;
+    public string[] Tables = new string[0], Vues = new string[0], Index = new string[0], Declencheurs = new string[0];
+}
+
+// Le script dépasse la taille admise pour l'aperçu et le presse-papiers.
+public sealed class ScriptTropGrand : Exception {
+    public ScriptTropGrand(string message) : base(message) { }
+}
+
+// Génération de scripts SQL (module « scripts »). Toute la lecture passe par une connexion
+// dédiée, ouverte en lecture seule (READONLY et query_only), dans une seule transaction de
+// lecture : le script décrit un état validé unique de la base, qui n'est jamais modifiée.
+public static class Scripts {
+    // Aperçu et presse-papiers : 4 Mi caractères (unités UTF-16), soit 4 194 304.
+    public const int LimiteApercu = 4 * 1024 * 1024;
+    public const int LignesParInsertMax = 1000;
+    // Une instruction INSERT est close dès 1 Mi caractères, même avant son nombre de lignes.
+    public const int TailleInstructionMax = 1024 * 1024;
+    static readonly ConcurrentDictionary<string, CancellationTokenSource> enCours =
+        new ConcurrentDictionary<string, CancellationTokenSource>();
+
+    public static bool Interrompre(string travail) {
+        CancellationTokenSource jeton;
+        if (travail == null || !enCours.TryGetValue(travail, out jeton)) return false;
+        jeton.Cancel();
+        return true;
+    }
+
+    public static void Ecrire(Stream flux, Hashtable paquet) {
+        byte[] octets = Encoding.UTF8.GetBytes(Json.Texte(paquet) + "\n");
+        flux.Write(octets, 0, octets.Length);
+        flux.Flush();
+    }
+
+    // Catalogue du document : tables (y compris virtuelles, sans leurs tables auxiliaires),
+    // vues, index explicites et déclencheurs de main, lus sur une connexion dédiée.
+    public static string Objets(string source) {
+        using (var c = new Connexion(source, true, false)) return c.ObjetsScripts();
+    }
+
+    public static void Valider(OptionsScript o) {
+        if (o == null) throw new ArgumentNullException("o");
+        if (!o.Schema && !o.Donnees) throw new ArgumentException("Choisissez le schéma, les données ou les deux.");
+        if (o.Existants != "aucun" && o.Existants != "si-absent" && o.Existants != "remplacer")
+            throw new ArgumentException("Traitement des objets existants inconnu.");
+        if (o.LignesParInsert < 1 || o.LignesParInsert > LignesParInsertMax)
+            throw new ArgumentException("Le nombre de lignes par INSERT va de 1 à " + Milliers(LignesParInsertMax) + ".");
+        foreach (var liste in new[] { o.Tables, o.Vues, o.Index, o.Declencheurs })
+            if (liste == null || liste.Any(n => String.IsNullOrEmpty(n) || n.IndexOf('\0') >= 0))
+                throw new ArgumentException("Nom d’objet invalide.");
+        if (o.Tables.Length + o.Vues.Length + o.Index.Length + o.Declencheurs.Length == 0)
+            throw new ArgumentException("Aucun objet sélectionné.");
+    }
+
+    // Sans destination, le texte part dans les paquets NDJSON (champ « texte ») pour l'aperçu.
+    // Avec une destination, il est écrit en UTF-8 sans BOM dans un fichier temporaire du même
+    // dossier, qui remplace ensuite la destination. Le fichier temporaire disparaît en cas
+    // d'échec ou d'interruption.
+    public static Hashtable Generer(string source, OptionsScript options, string travail,
+                                    string destination, bool remplacer, Stream flux) {
+        if (flux == null) throw new ArgumentNullException("flux");
+        if (travail == null || !Regex.IsMatch(travail, @"\A[0-9a-f]{16,64}\z"))
+            throw new ArgumentException("Identifiant de génération invalide.");
+        Valider(options);
+        var jeton = new CancellationTokenSource();
+        if (!enCours.TryAdd(travail, jeton)) throw new InvalidOperationException("Cette génération est déjà en cours.");
+        var chrono = Stopwatch.StartNew();
+        bool fichierDemande = !String.IsNullOrEmpty(destination);
+        string temporaire = null;
+        StreamWriter fichier = null;
+        try {
+            if (fichierDemande) {
+                if (String.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("La destination ne peut être la base elle-même.");
+                string candidat = Path.Combine(Path.GetDirectoryName(destination),
+                    "." + Path.GetFileName(destination) + "." + travail + ".partiel");
+                var fluxFichier = new FileStream(candidat, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                // Ne nettoyer que le fichier effectivement créé par ce travail.
+                temporaire = candidat;
+                try { fichier = new StreamWriter(fluxFichier, new UTF8Encoding(false), 1 << 16); }
+                catch { fluxFichier.Dispose(); throw; }
+            }
+            var sortie = new SortieScript(flux, fichier, jeton.Token);
+            Hashtable bilan;
+            using (var c = new Connexion(source, true, false))
+            using (jeton.Token.Register(c.Interrompre)) {
+                try { bilan = c.GenererScript(options, sortie, Path.GetFileName(source)); }
+                catch (ErreurSql) {
+                    if (jeton.IsCancellationRequested) throw new OperationCanceledException("Génération interrompue.");
+                    throw;
+                }
+            }
+            sortie.Etape = "fin";
+            sortie.Objet = null;
+            sortie.Signaler(true);
+            if (fichierDemande) {
+                fichier.Dispose();
+                fichier = null;
+                if (jeton.IsCancellationRequested) throw new OperationCanceledException("Génération interrompue.");
+                bilan["octets"] = new FileInfo(temporaire).Length;
+                if (File.Exists(destination)) {
+                    if (!remplacer) throw new IOException("Le fichier de destination est apparu pendant la génération.");
+                    File.Replace(temporaire, destination, null);
+                } else File.Move(temporaire, destination);
+                temporaire = null;
+                bilan["chemin"] = destination;
+            }
+            bilan["caracteres"] = sortie.Caracteres;
+            bilan["instructions"] = sortie.Instructions;
+            bilan["dureeMs"] = chrono.ElapsedMilliseconds;
+            return bilan;
+        } finally {
+            if (fichier != null) { try { fichier.Dispose(); } catch { } }
+            CancellationTokenSource retire;
+            enCours.TryRemove(travail, out retire);
+            if (temporaire != null) { try { if (File.Exists(temporaire)) File.Delete(temporaire); } catch { } }
+        }
+    }
+
+    // Écriture exacte d'un réel fini et non nul : mantisse entière convertie en REAL, puis
+    // multipliée ou divisée par des puissances de deux. Chaque étape est exacte en binaire.
+    // Sert quand la DLL ne relit pas à l'identique l'écriture décimale (voir docs\SCRIPTS.md).
+    public static string ReelExact(double d) {
+        if (Double.IsNaN(d) || Double.IsInfinity(d) || d == 0) throw new ArgumentException("Réel fini et non nul attendu.");
+        long bits = BitConverter.DoubleToInt64Bits(d);
+        int exposant = (int)((bits >> 52) & 0x7FF);
+        long mantisse = bits & 0xFFFFFFFFFFFFFL;
+        if (exposant == 0) exposant = 1; else mantisse |= 1L << 52;
+        exposant -= 1075;
+        while ((mantisse & 1) == 0 && exposant < 0) { mantisse >>= 1; exposant++; }
+        var b = new StringBuilder("(CAST(");
+        if (bits < 0) b.Append('-');
+        b.Append(mantisse.ToString(CultureInfo.InvariantCulture)).Append(" AS REAL)");
+        while (exposant != 0) {
+            int pas = Math.Min(52, Math.Abs(exposant));
+            b.Append(exposant > 0 ? '*' : '/').Append((1L << pas).ToString(CultureInfo.InvariantCulture));
+            exposant += exposant > 0 ? -pas : pas;
+        }
+        return b.Append(')').ToString();
+    }
+
+    internal static string Milliers(long n) {
+        string s = Math.Abs(n).ToString(CultureInfo.InvariantCulture);
+        var b = new StringBuilder();
+        for (int i = 0; i < s.Length; i++) {
+            if (i > 0 && (s.Length - i) % 3 == 0) b.Append(' ');
+            b.Append(s[i]);
+        }
+        return (n < 0 ? "-" : "") + b.ToString();
+    }
+}
+
+// Écriture décimale des réels, calculée ici plutôt que par ToString : le « G17 » de .NET Framework
+// (PowerShell 5.1) n'est pas toujours correctement arrondi, celui de .NET (PowerShell 7) l'est. Le
+// script ne dépend ainsi que de la base et de la DLL qui contrôle la relecture.
+internal static class Decimales {
+    const uint Base = 1000000000;
+
+    // Chiffres significatifs exacts (sans zéros de tête ni de queue) d'un réel fini non nul, et
+    // exposant décimal du premier chiffre : valeur = N × 2^e, soit N × 5^-e × 10^e si e < 0.
+    internal static string Exacts(double d, out int exposant10) {
+        long bits = BitConverter.DoubleToInt64Bits(d);
+        int e = (int)((bits >> 52) & 0x7FF);
+        long m = bits & 0xFFFFFFFFFFFFFL;
+        if (e == 0) e = 1; else m |= 1L << 52;
+        e -= 1075;
+        while ((m & 1) == 0) { m >>= 1; e++; }
+        // Entier en base 10^9, poids faibles d'abord ; m < 2^53 tient sur deux tranches.
+        var n = new List<uint> { (uint)(m % Base), (uint)(m / Base) };
+        int decalage = 0;
+        if (e >= 0) {
+            for (int k = e; k > 0; k -= 31) Multiplier(n, 1u << Math.Min(31, k));
+        } else {
+            for (int k = -e; k > 0; k -= 13) {
+                uint p = 1;
+                for (int j = Math.Min(13, k); j > 0; j--) p *= 5;
+                Multiplier(n, p);
+            }
+            decalage = e;
+        }
+        while (n.Count > 1 && n[n.Count - 1] == 0) n.RemoveAt(n.Count - 1);
+        var b = new StringBuilder(n.Count * 9);
+        b.Append(n[n.Count - 1].ToString(CultureInfo.InvariantCulture));
+        for (int i = n.Count - 2; i >= 0; i--) b.Append(n[i].ToString("D9", CultureInfo.InvariantCulture));
+        exposant10 = b.Length - 1 + decalage;
+        int fin = b.Length;
+        while (fin > 1 && b[fin - 1] == '0') fin--;
+        return b.ToString(0, fin);
+    }
+
+    static void Multiplier(List<uint> n, uint facteur) {
+        ulong retenue = 0;
+        for (int i = 0; i < n.Count; i++) {
+            ulong p = (ulong)n[i] * facteur + retenue;
+            n[i] = (uint)(p % Base);
+            retenue = p / Base;
+        }
+        while (retenue > 0) { n.Add((uint)(retenue % Base)); retenue /= Base; }
+    }
+
+    // Arrondi au plus proche sur « precision » chiffres significatifs, au chiffre pair à égalité.
+    internal static string Arrondir(string chiffres, int precision, ref int exposant10) {
+        if (chiffres.Length <= precision) return chiffres;
+        char suivant = chiffres[precision];
+        bool reste = chiffres.Length > precision + 1;
+        bool monter = suivant > '5' || (suivant == '5' && (reste || (chiffres[precision - 1] - '0') % 2 == 1));
+        char[] t = chiffres.ToCharArray(0, precision);
+        if (monter) {
+            int i = precision - 1;
+            while (i >= 0 && t[i] == '9') { t[i] = '0'; i--; }
+            if (i < 0) { exposant10++; return "1"; }
+            t[i]++;
+        }
+        int fin = precision;
+        while (fin > 1 && t[fin - 1] == '0') fin--;
+        return new string(t, 0, fin);
+    }
+
+    // Notation décimale entre 1e-6 et 1e21, scientifique au-delà (règles de JavaScript), avec
+    // toujours un point ou un exposant : SQLite y lit un REAL, jamais un INTEGER.
+    internal static string Ecrire(string chiffres, int exposant10, bool negatif) {
+        int k = chiffres.Length, n = exposant10 + 1;
+        var b = new StringBuilder(k + 8);
+        if (negatif) b.Append('-');
+        if (k <= n && n <= 21) b.Append(chiffres).Append('0', n - k).Append(".0");
+        else if (0 < n && n <= 21) b.Append(chiffres, 0, n).Append('.').Append(chiffres, n, k - n);
+        else if (-6 < n && n <= 0) b.Append("0.").Append('0', -n).Append(chiffres);
+        else {
+            b.Append(chiffres[0]);
+            if (k > 1) b.Append('.').Append(chiffres, 1, k - 1);
+            b.Append(n - 1 < 0 ? "e-" : "e+").Append(Math.Abs(n - 1).ToString(CultureInfo.InvariantCulture));
+        }
+        return b.ToString();
+    }
+}
+
+// Sortie d'une génération : fichier, ou texte de l'aperçu remis dans les paquets de progression.
+// Un paquet part au plus toutes les 150 ms, ou dès 64 Ki caractères d'aperçu en attente.
+internal sealed class SortieScript {
+    readonly Stream flux;
+    readonly TextWriter fichier;
+    readonly CancellationToken jeton;
+    readonly StringBuilder apercu = new StringBuilder();
+    readonly Stopwatch chrono = Stopwatch.StartNew();
+    long dernier = -1000;
+    internal long Caracteres, Instructions, Objets, TotalObjets, Lignes, TotalLignes;
+    internal string Etape = "lecture", Objet;
+
+    internal SortieScript(Stream flux, TextWriter fichier, CancellationToken jeton) {
+        this.flux = flux;
+        this.fichier = fichier;
+        this.jeton = jeton;
+    }
+
+    internal void Ecrire(string texte) {
+        Caracteres += texte.Length;
+        if (fichier != null) { fichier.Write(texte); return; }
+        if (Caracteres > Scripts.LimiteApercu)
+            throw new ScriptTropGrand("Le script dépasse la limite de l’aperçu (" + Scripts.Milliers(Scripts.LimiteApercu) +
+                " caractères) : choisissez un fichier .sql comme destination.");
+        apercu.Append(texte);
+    }
+
+    internal void Signaler(bool forcer) {
+        if (jeton.IsCancellationRequested) throw new OperationCanceledException("Génération interrompue.");
+        long maintenant = chrono.ElapsedMilliseconds;
+        if (!forcer && maintenant - dernier < 150 && apercu.Length < 65536) return;
+        dernier = maintenant;
+        var paquet = new Hashtable {
+            {"etape",Etape},{"objet",Objet},{"objets",Objets},{"totalObjets",TotalObjets},
+            {"lignes",Lignes},{"totalLignes",TotalLignes},{"caracteres",Caracteres}
+        };
+        if (apercu.Length > 0) {
+            paquet["texte"] = apercu.ToString();
+            apercu.Clear();
+        }
+        Scripts.Ecrire(flux, paquet);
+    }
+}
+
+public sealed partial class Connexion {
+    internal string ObjetsScripts() {
+        Lire("BEGIN");
+        try {
+            var objets = GenerateurScript.Catalogue(this);
+            bool sequence = GenerateurScript.SequenceExiste(this);
+            Lire("COMMIT");
+            return Json.Texte(new Hashtable {
+                {"tables", objets.Where(x => x.Type == "table").Select(x => new Hashtable {
+                    {"nom",x.Nom},{"virtuelle",x.Virtuelle},{"module",x.Module},{"sansRowid",x.SansRowid},
+                    {"strict",x.Strict},{"autoincrement",x.Autoincrement}}).ToList()},
+                {"vues", objets.Where(x => x.Type == "view").Select(x => new Hashtable {{"nom",x.Nom}}).ToList()},
+                {"index", objets.Where(x => x.Type == "index").Select(x => new Hashtable {
+                    {"nom",x.Nom},{"table",x.Table},{"unique",x.Unique}}).ToList()},
+                {"declencheurs", objets.Where(x => x.Type == "trigger").Select(x => new Hashtable {
+                    {"nom",x.Nom},{"table",x.Table}}).ToList()},
+                {"sequence", sequence}
+            });
+        } catch {
+            AnnulerTransaction();
+            throw;
+        }
+    }
+
+    // Toute la lecture se fait dans une seule transaction : le script décrit un état validé unique.
+    internal Hashtable GenererScript(OptionsScript options, SortieScript sortie, string nomBase) {
+        Lire("BEGIN");
+        var generateur = new GenerateurScript(this, options, sortie);
+        try {
+            var bilan = generateur.Generer(nomBase);
+            generateur.Liberer();
+            Lire("COMMIT");
+            return bilan;
+        } catch {
+            generateur.Liberer();
+            AnnulerTransaction();
+            throw;
+        }
+    }
+
+    sealed class GenerateurScript {
+        internal sealed class Objet {
+            public string Type, Nom, Table, Sql, Module;
+            public long Rang;
+            public bool Virtuelle, SansRowid, Strict, Autoincrement, Unique;
+        }
+
+        sealed class Donnees {
+            public Objet Table;
+            public string Selection, Insertion;
+            public long Nombre;
+        }
+
+        static readonly UTF8Encoding Utf8Strict = new UTF8Encoding(false, true);
+        static readonly char[] Hexa = "0123456789ABCDEF".ToCharArray();
+        // Au-delà, une concaténation de littéraux et de char() est regroupée par parenthèses en
+        // arbre équilibré : SQLite limite la profondeur d'une expression à 1 000 par défaut.
+        const int TermesEnChaine = 64;
+        readonly Connexion c;
+        readonly OptionsScript o;
+        readonly SortieScript s;
+        readonly List<string> avertissements = new List<string>();
+        byte[] tampon = new byte[256];
+        Instruction relecture;
+
+        internal GenerateurScript(Connexion c, OptionsScript o, SortieScript s) {
+            this.c = c;
+            this.o = o;
+            this.s = s;
+        }
+
+        internal void Liberer() {
+            if (relecture != null) relecture.Dispose();
+            relecture = null;
+        }
+
+        internal static bool SequenceExiste(Connexion c) {
+            return c.Lire("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='sqlite_sequence'").Count > 0;
+        }
+
+        // Objets scriptables de main, dans l'ordre de sqlite_master : ni objets internes (sqlite_*),
+        // ni index automatiques, ni tables auxiliaires des tables virtuelles, que leur module recrée.
+        internal static List<Objet> Catalogue(Connexion c) {
+            var lignes = c.Lire("SELECT type,name,tbl_name,sql,rowid FROM main.sqlite_master ORDER BY rowid");
+            var virtuelles = lignes.Where(r => (r[0] as string) == "table" && Virtuelle(r[3])).Select(r => (string)r[1]).ToList();
+            var liste = new List<Objet>();
+            foreach (var r in lignes) {
+                string type = r[0] as string, nom = r[1] as string, sql = r[3] as string;
+                if (nom == null || sql == null) continue;
+                if (type != "table" && type != "view" && type != "index" && type != "trigger") continue;
+                if (nom.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase)) continue;
+                var x = new Objet { Type = type, Nom = nom, Table = r[2] as string ?? nom, Sql = sql, Rang = Convert.ToInt64(r[4]) };
+                string neutre = Neutraliser(sql);
+                if (type == "table") {
+                    x.Virtuelle = Virtuelle(sql);
+                    if (x.Virtuelle) {
+                        var module = Regex.Match(neutre, @"\bUSING\s+([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.IgnoreCase);
+                        x.Module = module.Success ? module.Groups[1].Value.ToLowerInvariant() : null;
+                    } else {
+                        // Avant 3.37, InfoTable range parmi les auxiliaires tout nom préfixé par une table
+                        // virtuelle : seuls les suffixes connus des modules sont alors écartés.
+                        object[] info = c.InfoTable(nom);
+                        string genre = info != null ? info[2] as string : null;
+                        if (genre == "shadow" && (N.Version >= 3037000 || Auxiliaire(nom, virtuelles))) continue;
+                        x.SansRowid = info != null && Convert.ToInt64(info[4]) != 0;
+                        // En repli, ignorer aussi les commentaires et noms cités dans les options.
+                        if (N.Version < 3037000) {
+                            int fin = neutre.LastIndexOf(')');
+                            x.SansRowid = fin >= 0 && Regex.IsMatch(neutre.Substring(fin + 1), @"\bWITHOUT\s+ROWID\b", RegexOptions.IgnoreCase);
+                        }
+                        x.Strict = info != null && info.Length > 5 && Convert.ToInt64(info[5]) != 0;
+                        x.Autoincrement = Regex.IsMatch(neutre, @"\bAUTOINCREMENT\b", RegexOptions.IgnoreCase);
+                    }
+                } else if (type == "index") {
+                    x.Unique = Regex.IsMatch(neutre, @"^\s*CREATE\s+UNIQUE\b", RegexOptions.IgnoreCase);
+                }
+                liste.Add(x);
+            }
+            return liste;
+        }
+
+        static bool Auxiliaire(string nom, List<string> virtuelles) {
+            foreach (string v in virtuelles)
+                if (nom.Length > v.Length + 1 && nom.StartsWith(v + "_", StringComparison.OrdinalIgnoreCase) &&
+                    Array.IndexOf(SuffixesAuxiliaires, nom.Substring(v.Length + 1).ToLowerInvariant()) >= 0) return true;
+            return false;
+        }
+
+        static List<Objet> Choisir(List<Objet> catalogue, string type, string[] noms) {
+            var liste = new List<Objet>();
+            foreach (string nom in noms) {
+                var x = catalogue.Find(y => y.Type == type && y.Nom == nom) ??
+                        catalogue.Find(y => y.Type == type && MemeNom(y.Nom, nom));
+                if (x == null) throw new ArgumentException("Objet introuvable : « " + nom + " ». Actualisez la liste des objets.");
+                if (!liste.Contains(x)) liste.Add(x);
+            }
+            liste.Sort((a, b) => a.Rang.CompareTo(b.Rang));
+            return liste;
+        }
+
+        internal Hashtable Generer(string nomBase) {
+            s.Signaler(true);
+            var catalogue = Catalogue(c);
+            var tables = Choisir(catalogue, "table", o.Tables);
+            var vues = o.Schema ? Choisir(catalogue, "view", o.Vues) : new List<Objet>();
+            var index = o.Schema ? Choisir(catalogue, "index", o.Index) : new List<Objet>();
+            var declencheurs = o.Schema ? Choisir(catalogue, "trigger", o.Declencheurs) : new List<Objet>();
+            var ordinaires = tables.Where(t => !t.Virtuelle).ToList();
+            var virtuelles = tables.Where(t => t.Virtuelle).ToList();
+            if (tables.Count + vues.Count + index.Count + declencheurs.Count == 0)
+                throw new ArgumentException("Aucun objet sélectionné.");
+            if (!o.Schema && ordinaires.Count == 0)
+                throw new ArgumentException("Les données seules demandent au moins une table ordinaire.");
+
+            List<string> enCycle, autoReferences;
+            var ordre = OrdreTables(ordinaires, out enCycle, out autoReferences);
+            vues = OrdreVues(vues);
+            if (enCycle.Count > 0) {
+                string suite = !o.Donnees ? " ; sans incidence sur la création des tables." :
+                    o.ClesEtrangeresOff ? " ; PRAGMA foreign_keys=OFF permet le chargement des données." :
+                    o.Transaction ? " ; PRAGMA defer_foreign_keys=ON reporte le contrôle des clés au COMMIT." :
+                    " ; sans PRAGMA foreign_keys=OFF ni transaction, le chargement des données peut échouer.";
+                avertissements.Add("clés étrangères en cycle entre " + Noms(enCycle) +
+                    " : ces tables gardent leur ordre de création" + suite);
+            }
+            if (o.Donnees && !o.ClesEtrangeresOff && !o.Transaction)
+                foreach (string nom in autoReferences)
+                    avertissements.Add("la table « " + nom + " » se référence elle-même : sans PRAGMA foreign_keys=OFF ni " +
+                        "transaction, l’ordre des lignes peut faire échouer le chargement.");
+            if (o.Schema) {
+                foreach (var x in index.Concat(declencheurs))
+                    if (!tables.Any(t => MemeNom(t.Nom, x.Table)) && !vues.Any(v => MemeNom(v.Nom, x.Table)))
+                        avertissements.Add((x.Type == "index" ? "l’index « " : "le déclencheur « ") + x.Nom +
+                            " » porte sur « " + x.Table + " », qui ne figure pas dans le script.");
+            }
+            var donnees = new List<Donnees>();
+            var sequence = new List<object[]>();
+            foreach (var t in virtuelles)
+                avertissements.Add("table virtuelle « " + t.Nom + " »" + (t.Module != null ? " (module " + t.Module + ")" : "") +
+                    (o.Schema ? " : schéma seul, ses données ne sont pas scriptées." : " : ses données sont omises."));
+            var compteurs = ordre.Where(t => t.Autoincrement).Select(t => t.Nom).ToList();
+            if (o.Donnees) {
+                foreach (var t in ordre) {
+                    s.Objet = t.Nom;
+                    s.Signaler(false);
+                    donnees.Add(PreparerDonnees(t));
+                }
+                if (o.Sequence && compteurs.Count > 0 && SequenceExiste(c))
+                    foreach (var r in c.Lire("SELECT name,seq FROM main.sqlite_sequence ORDER BY rowid"))
+                        if (r[0] is string && compteurs.Contains((string)r[0])) sequence.Add(r);
+            }
+            s.TotalObjets = o.Schema ? tables.Count + index.Count + vues.Count + declencheurs.Count : 0;
+            s.TotalLignes = donnees.Sum(d => d.Nombre);
+            s.Signaler(true);
+
+            EcrireEntete(nomBase, tables.Count, vues.Count, index.Count, declencheurs.Count);
+            if (o.ClesEtrangeresOff) Ligne("PRAGMA foreign_keys=OFF;");
+            if (o.Transaction) {
+                Ligne("BEGIN TRANSACTION;");
+                if (!o.ClesEtrangeresOff) Ligne("PRAGMA defer_foreign_keys=ON;");
+            }
+            if (o.Schema && o.Existants == "remplacer") {
+                // Ordre inverse des créations : déclencheurs, vues, index, puis tables enfants avant
+                // leurs parents. Une table supprimée emporte ses index et ses déclencheurs.
+                s.Etape = "suppression";
+                s.Ecrire("\n-- Suppression des objets existants\n");
+                foreach (var x in Enumerable.Reverse(declencheurs)) Ligne("DROP TRIGGER IF EXISTS " + Identifiant(x.Nom) + ";");
+                foreach (var x in Enumerable.Reverse(vues)) Ligne("DROP VIEW IF EXISTS " + Identifiant(x.Nom) + ";");
+                foreach (var x in Enumerable.Reverse(index)) Ligne("DROP INDEX IF EXISTS " + Identifiant(x.Nom) + ";");
+                foreach (var x in Enumerable.Reverse(ordre.Concat(virtuelles).ToList())) Ligne("DROP TABLE IF EXISTS " + Identifiant(x.Nom) + ";");
+                s.Signaler(false);
+            }
+            if (o.Schema)
+                foreach (var t in ordre.Concat(virtuelles))
+                    EcrireObjet(t, "tables", t.Virtuelle ? "Table virtuelle" : "Table");
+            if (o.Donnees) {
+                foreach (var d in donnees) EcrireDonnees(d);
+                if (o.Sequence && compteurs.Count > 0) EcrireSequence(compteurs, sequence);
+            }
+            if (o.Schema) {
+                foreach (var x in index) EcrireObjet(x, "index", "Index");
+                foreach (var x in vues) EcrireObjet(x, "vues", "Vue");
+                foreach (var x in declencheurs) EcrireObjet(x, "declencheurs", "Déclencheur");
+            }
+            if (o.Transaction || o.ClesEtrangeresOff) s.Ecrire("\n");
+            if (o.Transaction) Ligne("COMMIT;");
+            if (o.ClesEtrangeresOff) Ligne("PRAGMA foreign_keys=ON;");
+            return new Hashtable {
+                {"tables",tables.Count},{"vues",vues.Count},{"index",index.Count},{"declencheurs",declencheurs.Count},
+                {"lignes",s.Lignes},{"avertissements",avertissements}
+            };
+        }
+
+        // Parents avant enfants selon les clés étrangères entre tables choisies. Les tables liées
+        // en cycle (composantes fortement connexes) gardent leur ordre de création ; à égalité,
+        // l'ordre de création départage. Les références d'une table à elle-même sont signalées.
+        List<Objet> OrdreTables(List<Objet> tables, out List<string> enCycle, out List<string> autoReferences) {
+            int n = tables.Count;
+            var parents = new List<int>[n];
+            autoReferences = new List<string>();
+            for (int i = 0; i < n; i++) {
+                parents[i] = new List<int>();
+                foreach (var r in c.Lire("PRAGMA main.foreign_key_list(" + Identifiant(tables[i].Nom) + ")")) {
+                    string cible = r[2] as string;
+                    int j = cible == null ? -1 : tables.FindIndex(t => MemeNom(t.Nom, cible));
+                    if (j == i) { if (!autoReferences.Contains(tables[i].Nom)) autoReferences.Add(tables[i].Nom); }
+                    else if (j >= 0 && !parents[i].Contains(j)) parents[i].Add(j);
+                }
+            }
+            // Tarjan : numérotation des composantes fortement connexes.
+            var composante = new int[n];
+            var numero = new int[n];
+            var bas = new int[n];
+            var surPile = new bool[n];
+            var pile = new Stack<int>();
+            int compteur = 0, composantes = 0;
+            for (int i = 0; i < n; i++) numero[i] = -1;
+            Action<int> visiter = null;
+            visiter = delegate(int v) {
+                numero[v] = bas[v] = compteur++;
+                pile.Push(v);
+                surPile[v] = true;
+                foreach (int w in parents[v]) {
+                    if (numero[w] < 0) { visiter(w); bas[v] = Math.Min(bas[v], bas[w]); }
+                    else if (surPile[w]) bas[v] = Math.Min(bas[v], numero[w]);
+                }
+                if (bas[v] != numero[v]) return;
+                int x;
+                do {
+                    x = pile.Pop();
+                    surPile[x] = false;
+                    composante[x] = composantes;
+                } while (x != v);
+                composantes++;
+            };
+            for (int i = 0; i < n; i++) if (numero[i] < 0) visiter(i);
+            // Tri topologique des composantes : la première prête dans l'ordre de création.
+            var membres = new List<int>[composantes];
+            var enfants = new List<int>[composantes];
+            var entrants = new int[composantes];
+            for (int k = 0; k < composantes; k++) { membres[k] = new List<int>(); enfants[k] = new List<int>(); }
+            for (int i = 0; i < n; i++) membres[composante[i]].Add(i);
+            for (int i = 0; i < n; i++)
+                foreach (int j in parents[i]) {
+                    int a = composante[j], b = composante[i];
+                    if (a != b && !enfants[a].Contains(b)) { enfants[a].Add(b); entrants[b]++; }
+                }
+            var ordre = new List<Objet>();
+            var faites = new bool[composantes];
+            enCycle = new List<string>();
+            for (int etape = 0; etape < composantes; etape++) {
+                int choisie = -1;
+                for (int k = 0; k < composantes; k++)
+                    if (!faites[k] && entrants[k] == 0 && (choisie < 0 || membres[k][0] < membres[choisie][0])) choisie = k;
+                faites[choisie] = true;
+                foreach (int i in membres[choisie]) ordre.Add(tables[i]);
+                if (membres[choisie].Count > 1) enCycle.AddRange(membres[choisie].Select(i => tables[i].Nom));
+                foreach (int b in enfants[choisie]) entrants[b]--;
+            }
+            return ordre;
+        }
+
+        // À la préparation seulement, SQLite résout les noms de vues, y compris derrière un alias
+        // ou dans une sous-requête. Le contrôle d'accès normal reste actif sur la connexion dédiée.
+        HashSet<string> VuesLues(Objet vue) {
+            var noms = new HashSet<string>(StringComparer.Ordinal);
+            SqAuthCb observer = delegate(IntPtr p, int action, IntPtr a, IntPtr b, IntPtr schema, IntPtr origine) {
+                int decision = c.autoriser(p, action, a, b, schema, origine);
+                try {
+                    if (action == 20 && a != IntPtr.Zero) noms.Add(N.PtrToStr(a)); // SQLITE_READ
+                    if (action == 21 && origine != IntPtr.Zero) noms.Add(N.PtrToStr(origine)); // SQLITE_SELECT
+                } catch { return 1; }
+                return decision;
+            };
+            c.Verifier(N.sqlite3_set_authorizer(c.db, observer, IntPtr.Zero), 0);
+            try {
+                using (c.Preparer("SELECT * FROM main." + Identifiant(vue.Nom) + " LIMIT 0")) { }
+            } catch (ErreurSql e) {
+                if (e.Code == 9) throw;
+                // Une vue peut citer un objet disparu ou une fonction indisponible sur ce poste.
+                noms.Clear();
+                foreach (var m in MotsVue(vue.Sql))
+                    if (!m.Cite || vue.Sql[m.Debut] != '\'') noms.Add(m.Valeur);
+                avertissements.Add("vue « " + vue.Nom + " » non résolue par SQLite. Ordre estimé par lecture du SQL.");
+            } finally {
+                c.Verifier(N.sqlite3_set_authorizer(c.db, c.autoriser, IntPtr.Zero), 0);
+                GC.KeepAlive(observer);
+            }
+            return noms;
+        }
+
+        List<Objet> OrdreVues(List<Objet> vues) {
+            int n = vues.Count;
+            if (n < 2) return vues;
+            var parents = new List<int>[n];
+            for (int i = 0; i < n; i++) {
+                parents[i] = new List<int>();
+                foreach (string nom in VuesLues(vues[i])) {
+                    int j = vues.FindIndex(v => MemeNom(v.Nom, nom));
+                    if (j >= 0 && j != i && !parents[i].Contains(j)) parents[i].Add(j);
+                }
+            }
+            var ordre = new List<Objet>();
+            var faites = new bool[n];
+            for (int etape = 0; etape < n; etape++) {
+                int choisie = -1;
+                for (int i = 0; i < n && choisie < 0; i++)
+                    if (!faites[i] && parents[i].All(j => faites[j])) choisie = i;
+                // Citations circulaires (repérage lexical trop large) : repli sur l'ordre de création.
+                for (int i = 0; i < n && choisie < 0; i++)
+                    if (!faites[i]) choisie = i;
+                faites[choisie] = true;
+                ordre.Add(vues[choisie]);
+            }
+            return ordre;
+        }
+
+        // Colonnes insérables (jamais les colonnes générées ni cachées) et rowid explicite quand la
+        // table n'a pas de colonne INTEGER PRIMARY KEY qui en tienne lieu.
+        Donnees PreparerDonnees(Objet t) {
+            string id = Identifiant(t.Nom);
+            var infos = c.InfosColonnes(id);
+            var colonnes = infos.Where(r => Convert.ToInt64(r[6]) == 0).Select(r => Identifiant((string)r[1])).ToList();
+            string rowid = null, tri = null;
+            if (!t.SansRowid) {
+                var cles = infos.Where(r => Convert.ToInt64(r[5]) > 0).ToList();
+                bool alias = cles.Count == 1 &&
+                    !c.Lire("PRAGMA main.index_list(" + id + ")").Any(r => r.Length > 3 && (r[3] as string) == "pk");
+                if (alias) tri = Identifiant((string)cles[0][1]);
+                else {
+                    string libre = new[] { "rowid", "_rowid_", "oid" }.FirstOrDefault(nom => !infos.Any(r => MemeNom((string)r[1], nom)));
+                    if (libre == null)
+                        avertissements.Add("table « " + t.Nom + " » : rowid non conservé, rowid, _rowid_ et oid y désignent des colonnes.");
+                    else rowid = tri = Identifiant(libre);
+                }
+            }
+            var liste = rowid == null ? colonnes : new[] { rowid }.Concat(colonnes).ToList();
+            return new Donnees {
+                Table = t,
+                Selection = "SELECT " + String.Join(",", liste) + " FROM main." + id + (tri == null ? "" : " ORDER BY " + tri),
+                Insertion = "INSERT INTO " + id + " (" + String.Join(",", liste) + ") VALUES",
+                Nombre = Convert.ToInt64(c.Lire("SELECT count(*) FROM main." + id)[0][0])
+            };
+        }
+
+        void EcrireEntete(string nomBase, int tables, int vues, int index, int declencheurs) {
+            s.Ecrire("-- Script généré par " + Produit.Nom + " " + Produit.Version + " le " +
+                DateTime.Now.ToString("yyyy-MM-dd 'à' HH:mm:ss", CultureInfo.InvariantCulture) + "\n");
+            s.Ecrire("-- Base : " + Commentaire(nomBase) + " · SQLite " + Commentaire(N.VersionAffichee) + "\n");
+            string contenu = o.Schema && o.Donnees ? "schéma et données" : o.Schema ? "schéma seul" : "données seules";
+            var compte = new List<string>();
+            if (tables > 0) compte.Add(tables + (tables > 1 ? " tables" : " table"));
+            if (vues > 0) compte.Add(vues + (vues > 1 ? " vues" : " vue"));
+            if (index > 0) compte.Add(index + " index");
+            if (declencheurs > 0) compte.Add(declencheurs + (declencheurs > 1 ? " déclencheurs" : " déclencheur"));
+            s.Ecrire("-- Contenu : " + contenu + " · " + String.Join(", ", compte) + "\n");
+            var options = new List<string>();
+            if (o.Schema)
+                options.Add(o.Existants == "si-absent" ? "CREATE … IF NOT EXISTS" :
+                            o.Existants == "remplacer" ? "DROP … IF EXISTS en tête, puis CREATE" : "CREATE");
+            options.Add(o.Transaction ? "BEGIN TRANSACTION et COMMIT" : "sans transaction");
+            options.Add(o.ClesEtrangeresOff ? "PRAGMA foreign_keys=OFF puis ON" :
+                o.Transaction ? "clés étrangères contrôlées au COMMIT" : "clés étrangères laissées en l’état");
+            if (o.Donnees) {
+                options.Add(o.LignesParInsert + (o.LignesParInsert > 1 ? " lignes par INSERT" : " ligne par INSERT"));
+                options.Add(o.Sequence ? "sqlite_sequence inclus" : "sans sqlite_sequence");
+            }
+            s.Ecrire("-- Options : " + String.Join(" ; ", options) + "\n");
+            foreach (string a in avertissements) s.Ecrire("-- Attention : " + Commentaire(a) + "\n");
+            s.Ecrire("\n");
+        }
+
+        void EcrireObjet(Objet x, string etape, string libelle) {
+            s.Etape = etape;
+            s.Objet = x.Nom;
+            s.Ecrire("\n-- " + libelle + " « " + Commentaire(x.Nom) + " »" +
+                (x.Type == "index" || x.Type == "trigger" ? " sur « " + Commentaire(x.Table) + " »" : "") + "\n");
+            Ligne(Creation(x.Sql, o.Existants == "si-absent"));
+            s.Objets++;
+            s.Signaler(false);
+        }
+
+        void EcrireDonnees(Donnees d) {
+            s.Etape = "donnees";
+            s.Objet = d.Table.Nom;
+            s.Signaler(false);
+            if (d.Nombre == 0) return;
+            s.Ecrire("\n-- Données de « " + Commentaire(d.Table.Nom) + " » : " + Scripts.Milliers(d.Nombre) +
+                (d.Nombre > 1 ? " lignes" : " ligne") + "\n");
+            var b = new StringBuilder();
+            int lignes = 0;
+            c.Parcourir(d.Selection, null, null, 0, delegate { }, delegate(IntPtr st, int n) {
+                b.Append(lignes == 0 ? d.Insertion + "\n(" : ",\n(");
+                for (int i = 0; i < n; i++) {
+                    if (i > 0) b.Append(',');
+                    Valeur(b, st, i);
+                }
+                b.Append(')');
+                lignes++;
+                s.Lignes++;
+                if (lignes >= o.LignesParInsert || b.Length >= Scripts.TailleInstructionMax) {
+                    Clore(b);
+                    lignes = 0;
+                }
+                s.Signaler(false);
+            });
+            if (lignes > 0) Clore(b);
+        }
+
+        void Clore(StringBuilder b) {
+            b.Append(";\n");
+            s.Ecrire(b.ToString());
+            s.Instructions++;
+            b.Clear();
+        }
+
+        // Compteurs des tables choisies, posés après leurs données : les INSERT ont mis
+        // sqlite_sequence à jour, ces lignes rétablissent les valeurs de la base.
+        void EcrireSequence(List<string> compteurs, List<object[]> lignes) {
+            s.Etape = "sequence";
+            s.Objet = "sqlite_sequence";
+            s.Ecrire("\n-- Compteurs AUTOINCREMENT (sqlite_sequence)\n");
+            var b = new StringBuilder("DELETE FROM \"sqlite_sequence\" WHERE \"name\" IN (");
+            // Un compteur effacé dans la source peut avoir été recréé par les INSERT.
+            for (int i = 0; i < compteurs.Count; i++) {
+                if (i > 0) b.Append(',');
+                Texte(b, compteurs[i]);
+            }
+            Ligne(b.Append(");").ToString());
+            b.Clear();
+            int nombre = 0;
+            foreach (var ligne in lignes) {
+                if (nombre == 0) b.Append("INSERT INTO \"sqlite_sequence\" (\"name\",\"seq\") VALUES");
+                b.Append(nombre == 0 ? "\n(" : ",\n(");
+                Texte(b, (string)ligne[0]);
+                b.Append(',');
+                ValeurObjet(b, ligne[1]);
+                b.Append(')');
+                if (++nombre >= o.LignesParInsert || b.Length >= Scripts.TailleInstructionMax) {
+                    Clore(b);
+                    nombre = 0;
+                }
+            }
+            if (nombre > 0) Clore(b);
+            s.Signaler(false);
+        }
+
+        void Ligne(string instruction) {
+            s.Ecrire(instruction + "\n");
+            s.Instructions++;
+        }
+
+        // SQLite enregistre « CREATE TABLE nom… » sans IF NOT EXISTS : la clause s'insère après le mot-clé.
+        static string Creation(string sql, bool siAbsent) {
+            if (siAbsent) {
+                var m = Regex.Match(sql, @"^\s*CREATE\s+(?:UNIQUE\s+|VIRTUAL\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)\s+", RegexOptions.IgnoreCase);
+                if (m.Success && !Regex.IsMatch(sql.Substring(m.Length), @"^IF\s+NOT\s+EXISTS\b", RegexOptions.IgnoreCase))
+                    sql = sql.Substring(0, m.Length) + "IF NOT EXISTS " + sql.Substring(m.Length);
+            }
+            // Un commentaire final « -- … » absorberait le point-virgule : sqlite3_complete en décide.
+            IntPtr z = N.Utf8(sql + ";");
+            try { return N.sqlite3_complete(z) == 1 ? sql + ";" : sql + "\n;"; }
+            finally { N.Free(z); }
+        }
+
+        // Un nom ou un message ne doit pas couper la ligne d'un commentaire « -- ».
+        static string Commentaire(string texte) {
+            var b = new StringBuilder(texte ?? "");
+            for (int i = 0; i < b.Length; i++) {
+                char x = b[i];
+                if (x < ' ' || (x >= '\x7f' && x <= '\x9f') || x == (char)0x2028 || x == (char)0x2029) b[i] = ' ';
+            }
+            return b.ToString();
+        }
+
+        static string Noms(List<string> noms) {
+            return String.Join(", ", noms.Select(n => "« " + n + " »"));
+        }
+
+        void Valeur(StringBuilder b, IntPtr st, int i) {
+            switch (N.sqlite3_column_type(st, i)) {
+                case 1: b.Append(N.sqlite3_column_int64(st, i).ToString(CultureInfo.InvariantCulture)); return;
+                case 2: b.Append(Reel(N.sqlite3_column_double(st, i))); return;
+                case 3: {
+                    IntPtr p = N.sqlite3_column_text(st, i);
+                    int n = N.sqlite3_column_bytes(st, i);
+                    Copier(p, n);
+                    string texte = null;
+                    try { texte = Utf8Strict.GetString(tampon, 0, n); }
+                    catch (DecoderFallbackException) { }
+                    // Octets qui ne forment pas de l'UTF-8 valide : rendus tels quels.
+                    if (texte == null) { b.Append("CAST("); Blob(b, tampon, n); b.Append(" AS TEXT)"); }
+                    else Texte(b, texte);
+                    return;
+                }
+                case 4: {
+                    IntPtr p = N.sqlite3_column_blob(st, i);
+                    int n = N.sqlite3_column_bytes(st, i);
+                    Copier(p, n);
+                    Blob(b, tampon, n);
+                    return;
+                }
+                default: b.Append("NULL"); return;
+            }
+        }
+
+        void ValeurObjet(StringBuilder b, object v) {
+            if (v == null) b.Append("NULL");
+            else if (v is long) b.Append(((long)v).ToString(CultureInfo.InvariantCulture));
+            else if (v is double) b.Append(Reel((double)v));
+            else if (v is byte[]) Blob(b, (byte[])v, ((byte[])v).Length);
+            else Texte(b, Convert.ToString(v, CultureInfo.InvariantCulture));
+        }
+
+        void Copier(IntPtr p, int n) {
+            if (tampon.Length < n) tampon = new byte[Math.Max(n, tampon.Length * 2)];
+            if (n > 0) Marshal.Copy(p, tampon, 0, n);
+        }
+
+        static void Blob(StringBuilder b, byte[] octets, int n) {
+            b.Append("X'");
+            for (int k = 0; k < n; k++) b.Append(Hexa[octets[k] >> 4]).Append(Hexa[octets[k] & 15]);
+            b.Append('\'');
+        }
+
+        // Littéral entre apostrophes ; caractères de contrôle par char(), concaténés par ||, pour
+        // qu'aucun éditeur ni aucune conversion des fins de ligne ne modifie la valeur.
+        static void Texte(StringBuilder b, string texte) {
+            int i = 0;
+            while (i < texte.Length && !Controle(texte[i])) i++;
+            if (i == texte.Length) { Litteral(b, texte, 0, texte.Length); return; }
+            var termes = new List<string>();
+            var t = new StringBuilder();
+            i = 0;
+            while (i < texte.Length) {
+                t.Clear();
+                if (Controle(texte[i])) {
+                    t.Append("char(");
+                    // Une longue suite de contrôles peut dépasser la limite d'arguments de char().
+                    for (int k = 0; k < 64 && i < texte.Length && Controle(texte[i]); i++, k++) {
+                        if (k > 0) t.Append(',');
+                        t.Append(((int)texte[i]).ToString(CultureInfo.InvariantCulture));
+                    }
+                    t.Append(')');
+                } else {
+                    int debut = i;
+                    while (i < texte.Length && !Controle(texte[i])) i++;
+                    Litteral(t, texte, debut, i);
+                }
+                termes.Add(t.ToString());
+                // Éviter de construire des millions de termes pour un texte très fragmenté.
+                if (termes.Count == 4096) {
+                    byte[] octets = Utf8Strict.GetBytes(texte);
+                    b.Append("CAST(");
+                    Blob(b, octets, octets.Length);
+                    b.Append(" AS TEXT)");
+                    return;
+                }
+            }
+            if (termes.Count <= TermesEnChaine) b.Append(String.Join("||", termes));
+            else Equilibrer(b, termes, 0, termes.Count);
+        }
+
+        static void Equilibrer(StringBuilder b, List<string> termes, int debut, int fin) {
+            if (fin - debut <= 8) { b.Append(String.Join("||", termes.GetRange(debut, fin - debut))); return; }
+            int milieu = (debut + fin) / 2;
+            b.Append('(');
+            Equilibrer(b, termes, debut, milieu);
+            b.Append(")||(");
+            Equilibrer(b, termes, milieu, fin);
+            b.Append(')');
+        }
+
+        static void Litteral(StringBuilder b, string texte, int debut, int fin) {
+            b.Append('\'');
+            for (int i = debut; i < fin; i++) {
+                if (texte[i] == '\'') b.Append('\'');
+                b.Append(texte[i]);
+            }
+            b.Append('\'');
+        }
+
+        static bool Controle(char x) { return Char.IsControl(x) || x == '\u2028' || x == '\u2029'; }
+
+        // Écriture décimale arrondie à 15, 16 puis 17 chiffres, la première que SQLite relit à
+        // l'identique (contrôle par la DLL elle-même), sinon forme exacte : toujours un réel, jamais
+        // un entier, signe de zéro et infinis compris.
+        string Reel(double d) {
+            if (Double.IsPositiveInfinity(d)) return "1e999";
+            if (Double.IsNegativeInfinity(d)) return "-1e999";
+            if (Double.IsNaN(d)) return "NULL";
+            if (d == 0) return BitConverter.DoubleToInt64Bits(d) < 0 ? "-0.0" : "0.0";
+            int exposant;
+            string chiffres = Decimales.Exacts(d, out exposant), precedent = null;
+            for (int precision = 15; precision <= 17; precision++) {
+                int e = exposant;
+                string texte = Decimales.Ecrire(Decimales.Arrondir(chiffres, precision, ref e), e, d < 0);
+                if (texte == precedent) continue;
+                precedent = texte;
+                if (Relu(texte, d)) return texte;
+            }
+            return Scripts.ReelExact(d);
+        }
+
+        // Même conversion que le jeton d'un littéral réel (sqlite3AtoF) : CAST d'un texte en REAL.
+        bool Relu(string texte, double d) {
+            if (relecture == null) relecture = c.Preparer("SELECT CAST(?1 AS REAL)");
+            relecture.Reinitialiser();
+            relecture.Lier(1, texte);
+            object v = relecture.Avancer() ? relecture.LireColonne(0) : null;
+            relecture.Reinitialiser();
+            return v is double && BitConverter.DoubleToInt64Bits((double)v) == BitConverter.DoubleToInt64Bits(d);
+        }
+    }
+}
+}
+
+namespace PsSqlite {
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -7513,6 +8471,7 @@ $modulesServeur["proprietes"] = [Text.Encoding]::UTF8.GetString([Convert]::FromB
 $modulesServeur["recherche"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("UmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBQT1NUICcvYXBpL21vZHVsZXMvcmVjaGVyY2hlJyB7CiAgICAjIExlY3R1cmUgc2V1bGUgc3RyaWN0ZSA6IGxhIHJvdXRlIG5lIGxpdCBxdWUgc3FsaXRlX21hc3RlciBldCBsZXMgY29sb25uZXMsIGV0IHJlc3RlIHBlcm1pc2UgYXZlYyAtTGVjdHVyZVNldWxlLgogICAgJGJhc2VSZWNoZXJjaGUgPSAkbnVsbAogICAgaWYgKCEkRXRhdC5TZXNzaW9ucy5UcnlHZXRWYWx1ZShbc3RyaW5nXSRjb3Jwcy5pZCxbcmVmXSRiYXNlUmVjaGVyY2hlKSkgewogICAgICAgIFdyaXRlLVBzU3FsaXRlRXJyZXVyIDQwNCAnU2Vzc2lvbiBpbnRyb3V2YWJsZS4nCiAgICAgICAgcmV0dXJuCiAgICB9CiAgICBpZiAoJGNvcnBzLnRleHRlIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAnVGV4dGUgw6AgcmVjaGVyY2hlciBhdHRlbmR1LicgfQogICAgZm9yZWFjaCAoJGNoYW1wIGluICdjYXNzZScsJ2FjY2VudHMnLCdtb3RFbnRpZXInLCdleHByZXNzaW9uJykgewogICAgICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLiRjaGFtcCAtYW5kICRjb3Jwcy4kY2hhbXAgLWlzbm90IFtib29sXSkgeyB0aHJvdyAiQm9vbMOpZW4gYXR0ZW5kdSBwb3VyICRjaGFtcC4iIH0KICAgIH0KICAgICRsaXN0ZXMgPSBAe30KICAgIGZvcmVhY2ggKCRjaGFtcCBpbiAndHlwZXMnLCdsaWV1eCcpIHsKICAgICAgICAkdmFsZXVyID0gJGNvcnBzLiRjaGFtcAogICAgICAgIGlmICgkbnVsbCAtZXEgJHZhbGV1cikgeyAkbGlzdGVzWyRjaGFtcF0gPSAkbnVsbDsgY29udGludWUgfQogICAgICAgIGlmICgkdmFsZXVyIC1pc25vdCBbYXJyYXldKSB7IHRocm93ICJUYWJsZWF1IGF0dGVuZHUgcG91ciAkY2hhbXAuIiB9CiAgICAgICAgZm9yZWFjaCAoJGVsZW1lbnQgaW4gJHZhbGV1cikgewogICAgICAgICAgICBpZiAoJGVsZW1lbnQgLWlzbm90IFtzdHJpbmddKSB7IHRocm93ICJDaGHDrm5lcyBhdHRlbmR1ZXMgZGFucyAkY2hhbXAuIiB9CiAgICAgICAgfQogICAgICAgICRsaXN0ZXNbJGNoYW1wXSA9IFtzdHJpbmdbXV0kdmFsZXVyCiAgICB9CiAgICAkanNvbiA9ICRiYXNlUmVjaGVyY2hlLlJlY2hlcmNoZXJTY2hlbWEoJGNvcnBzLnRleHRlLFtib29sXSRjb3Jwcy5jYXNzZSxbYm9vbF0kY29ycHMuYWNjZW50cywKICAgICAgICBbYm9vbF0kY29ycHMubW90RW50aWVyLFtib29sXSRjb3Jwcy5leHByZXNzaW9uLCRsaXN0ZXMudHlwZXMsJGxpc3Rlcy5saWV1eCkKICAgIFNlbmQtUHNTcWxpdGUgMjAwICRqc29uCn0K"))
 $modulesServeur["requete"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("Zm9yZWFjaCAoJG9wZXJhdGlvbiBpbiAnb3V2cmlyJywnZXhlY3V0ZXInLCdldGF0JywnaW50ZXJyb21wcmUnLCdmZXJtZXInLCdsaXJlLWZpY2hpZXInLCdlbnJlZ2lzdHJlcicsJ3Z1ZScsJ29iamV0JywncGxhbicsJ3N1aXRlJywnZmVybWVyLWN1cnNldXInKSB7CiAgICBSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgIi9hcGkvbW9kdWxlcy9yZXF1ZXRlLyRvcGVyYXRpb24iIHsKICAgICAgICAkYmFzZVJlcXVldGUgPSAkbnVsbAogICAgICAgIGlmICghJEV0YXQuU2Vzc2lvbnMuVHJ5R2V0VmFsdWUoW3N0cmluZ10kY29ycHMuaWQsW3JlZl0kYmFzZVJlcXVldGUpKSB7CiAgICAgICAgICAgIFdyaXRlLVBzU3FsaXRlRXJyZXVyIDQwNCAnQmFzZSBpbnRyb3V2YWJsZS4nCiAgICAgICAgICAgIHJldHVybgogICAgICAgIH0KICAgICAgICAkYWN0aW9uUmVxdWV0ZSA9ICRyLlVybC5BYnNvbHV0ZVBhdGguU3BsaXQoJy8nKVstMV0KICAgICAgICBpZiAoJGFjdGlvblJlcXVldGUgLWVxICdvdXZyaXInKSB7CiAgICAgICAgICAgICRvbmdsZXQgPSAkYmFzZVJlcXVldGUuT3V2cmlyUmVxdWV0ZSgpCiAgICAgICAgICAgIFNlbmQtUHNTcWxpdGUgMjAwIChbUHNTcWxpdGUuSnNvbl06OlRleHRlKCRvbmdsZXQuSW5mbygpKSkKICAgICAgICAgICAgcmV0dXJuCiAgICAgICAgfQogICAgICAgIGlmICgkYWN0aW9uUmVxdWV0ZSAtZXEgJ29iamV0JykgewogICAgICAgICAgICBmb3JlYWNoICgkY2hhbXAgaW4gJ3R5cGUnLCdub20nLCdhY3Rpb24nKSB7CiAgICAgICAgICAgICAgICBpZiAoJGNvcnBzLiRjaGFtcCAtaXNub3QgW3N0cmluZ10pIHsgdGhyb3cgIkNoYcOubmUgYXR0ZW5kdWUgcG91ciAkY2hhbXAuIiB9CiAgICAgICAgICAgIH0KICAgICAgICAgICAgZm9yZWFjaCAoJGNoYW1wIGluICdhcmd1bWVudCcsJ2FjY29yZCcpIHsKICAgICAgICAgICAgICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLiRjaGFtcCAtYW5kICRjb3Jwcy4kY2hhbXAgLWlzbm90IFtzdHJpbmddKSB7IHRocm93ICJDaGHDrm5lIGF0dGVuZHVlIHBvdXIgJGNoYW1wLiIgfQogICAgICAgICAgICB9CiAgICAgICAgICAgIGlmICgkYmFzZVJlcXVldGUuTGVjdHVyZVNldWxlIC1hbmQgJGNvcnBzLmFjdGlvbiAtY25vdGluICdzY3JpcHQnLCdkZWZpbml0aW9uJywndGVzdGVyJykgewogICAgICAgICAgICAgICAgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDAzICdCYXNlIGVuIGxlY3R1cmUgc2V1bGUuJwogICAgICAgICAgICAgICAgcmV0dXJuCiAgICAgICAgICAgIH0KICAgICAgICAgICAgU2VuZC1Qc1NxbGl0ZSAyMDAgJGJhc2VSZXF1ZXRlLk9iamV0UmVxdWV0ZSgkY29ycHMuYWN0aW9uLCRjb3Jwcy50eXBlLCRjb3Jwcy5ub20sJGNvcnBzLmFyZ3VtZW50LCRjb3Jwcy5hY2NvcmQpCiAgICAgICAgICAgIHJldHVybgogICAgICAgIH0KICAgICAgICBpZiAoJGFjdGlvblJlcXVldGUgLWVxICd2dWUnKSB7CiAgICAgICAgICAgIGlmICgkYmFzZVJlcXVldGUuTGVjdHVyZVNldWxlKSB7IFdyaXRlLVBzU3FsaXRlRXJyZXVyIDQwMyAnQmFzZSBlbiBsZWN0dXJlIHNldWxlLic7IHJldHVybiB9CiAgICAgICAgICAgIGlmICgkY29ycHMubm9tIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAnTm9tIGRlIHZ1ZSBhdHRlbmR1LicgfQogICAgICAgICAgICAkdmVyc2lvbiA9ICRjb3Jwcy52ZXJzaW9uCiAgICAgICAgICAgIGlmICgkbnVsbCAtbmUgJHZlcnNpb24gLWFuZCAkdmVyc2lvbiAtaXNub3QgW2xvbmddIC1hbmQgJHZlcnNpb24gLWlzbm90IFtpbnRdKSB7IHRocm93ICdWZXJzaW9uIGludmFsaWRlLicgfQogICAgICAgICAgICBpZiAoJG51bGwgLW5lICRjb3Jwcy5hbmNpZW4pIHsKICAgICAgICAgICAgICAgIGlmICgkY29ycHMuYW5jaWVuIC1pc25vdCBbc3RyaW5nXSAtb3IgISRjb3Jwcy5hbmNpZW4pIHsgdGhyb3cgJ05vbSBkZSB2dWUgYXR0ZW5kdS4nIH0KICAgICAgICAgICAgICAgIFNlbmQtUHNTcWxpdGUgMjAwICRiYXNlUmVxdWV0ZS5Nb2RpZmllclZ1ZSgkY29ycHMubm9tLCRjb3Jwcy5hbmNpZW4sJycsJHZlcnNpb24pCiAgICAgICAgICAgIH0gZWxzZSB7CiAgICAgICAgICAgICAgICBpZiAoJGNvcnBzLnNxbCAtaXNub3QgW3N0cmluZ10pIHsgdGhyb3cgJ1RleHRlIFNRTCBhdHRlbmR1LicgfQogICAgICAgICAgICAgICAgU2VuZC1Qc1NxbGl0ZSAyMDAgJGJhc2VSZXF1ZXRlLk1vZGlmaWVyVnVlKCRjb3Jwcy5ub20sW051bGxTdHJpbmddOjpWYWx1ZSwkY29ycHMuc3FsLCR2ZXJzaW9uKQogICAgICAgICAgICB9CiAgICAgICAgICAgIHJldHVybgogICAgICAgIH0KICAgICAgICAkb25nbGV0ID0gJGJhc2VSZXF1ZXRlLlRyb3V2ZXJSZXF1ZXRlKFtzdHJpbmddJGNvcnBzLm9uZ2xldCkKICAgICAgICBpZiAoISRvbmdsZXQpIHsgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDA0ICdPbmdsZXQgaW50cm91dmFibGUuJzsgcmV0dXJuIH0KICAgICAgICBzd2l0Y2ggKCRhY3Rpb25SZXF1ZXRlKSB7CiAgICAgICAgICAgICdsaXJlLWZpY2hpZXInIHsKICAgICAgICAgICAgICAgIFNlbmQtUHNTcWxpdGUgMjAwIChbUHNTcWxpdGUuUmVxdWV0ZUZpY2hpZXJzXTo6TGlyZSgoR2V0LVBzU3FsaXRlQ2hlbWluICRjb3Jwcy5jaGVtaW4pKSkKICAgICAgICAgICAgfQogICAgICAgICAgICAnZW5yZWdpc3RyZXInIHsKICAgICAgICAgICAgICAgIGlmICgkY29ycHMudGV4dGUgLWlzbm90IFtzdHJpbmddKSB7IHRocm93ICdUZXh0ZSBhdHRlbmR1LicgfQogICAgICAgICAgICAgICAgaWYgKCRudWxsIC1uZSAkY29ycHMucmVtcGxhY2VyIC1hbmQgJGNvcnBzLnJlbXBsYWNlciAtaXNub3QgW2Jvb2xdKSB7IHRocm93ICdDb25maXJtYXRpb24gaW52YWxpZGUuJyB9CiAgICAgICAgICAgICAgICBTZW5kLVBzU3FsaXRlIDIwMCAoW1BzU3FsaXRlLlJlcXVldGVGaWNoaWVyc106OkVjcmlyZSgoR2V0LVBzU3FsaXRlQ2hlbWluICRjb3Jwcy5jaGVtaW4pLCRjb3Jwcy50ZXh0ZSxbYm9vbF0kY29ycHMucmVtcGxhY2VyKSkKICAgICAgICAgICAgfQogICAgICAgICAgICAnZmVybWVyJyB7CiAgICAgICAgICAgICAgICAkYmFzZVJlcXVldGUuRmVybWVyUmVxdWV0ZSgkb25nbGV0LklkKQogICAgICAgICAgICAgICAgU2VuZC1Qc1NxbGl0ZSAyMDAgJ3t9JwogICAgICAgICAgICB9CiAgICAgICAgICAgICdpbnRlcnJvbXByZScgeyBTZW5kLVBzU3FsaXRlIDIwMCAoW1BzU3FsaXRlLkpzb25dOjpUZXh0ZShAe2ludGVycm9tcHU9JG9uZ2xldC5JbnRlcnJvbXByZSgpfSkpIH0KICAgICAgICAgICAgJ2V0YXQnIHsgU2VuZC1Qc1NxbGl0ZSAyMDAgJG9uZ2xldC5FdGF0UmVxdWV0ZSgpIH0KICAgICAgICAgICAgJ2Zlcm1lci1jdXJzZXVyJyB7IFNlbmQtUHNTcWxpdGUgMjAwICRvbmdsZXQuRmVybWVyQ3Vyc2V1cigpIH0KICAgICAgICAgICAgJ3N1aXRlJyB7CiAgICAgICAgICAgICAgICAjIEYtMTAxIDogbGlnbmVzIHN1aXZhbnRlcyBkdSBjdXJzZXVyIGdhcmTDqSwgZW4gZmx1eCBOREpTT04gY29tbWUgbOKAmWV4w6ljdXRpb24uCiAgICAgICAgICAgICAgICAkbm9tYnJlID0gJGNvcnBzLm5vbWJyZQogICAgICAgICAgICAgICAgaWYgKCRub21icmUgLWlzbm90IFtsb25nXSAtYW5kICRub21icmUgLWlzbm90IFtpbnRdKSB7IHRocm93ICdFbnRpZXIgYXR0ZW5kdSBwb3VyIG5vbWJyZS4nIH0KICAgICAgICAgICAgICAgIGlmICgkbm9tYnJlIC1sdCAxIC1vciAkbm9tYnJlIC1ndCAxMDAwMDApIHsgdGhyb3cgJ05vbWJyZSBkZSBsaWduZXMgaG9ycyBsaW1pdGVzICgxIMOgIDEwMCAwMDApLicgfQogICAgICAgICAgICAgICAgJHJlcC5TdGF0dXNDb2RlID0gMjAwCiAgICAgICAgICAgICAgICAkcmVwLkNvbnRlbnRUeXBlID0gJ2FwcGxpY2F0aW9uL3gtbmRqc29uOyBjaGFyc2V0PXV0Zi04JwogICAgICAgICAgICAgICAgJHJlcC5TZW5kQ2h1bmtlZCA9ICR0cnVlCiAgICAgICAgICAgICAgICB0cnkgeyAkb25nbGV0LkRpZmZ1c2VyU3VpdGUoW2ludF0kbm9tYnJlLCRyZXAuT3V0cHV0U3RyZWFtKSB9CiAgICAgICAgICAgICAgICBjYXRjaCB7ICRyZXAuU2VuZENodW5rZWQgPSAkZmFsc2U7IHRocm93IH0KICAgICAgICAgICAgfQogICAgICAgICAgICAncGxhbicgewogICAgICAgICAgICAgICAgIyBQbGFuIGVzdGltw6kgOiBFWFBMQUlOIFFVRVJZIFBMQU4gc3VyIGxhIGNvbm5leGlvbiBkZSBs4oCZb25nbGV0LCBzYW5zIGV4w6ljdXRpb24gbmkgaGlzdG9yaXF1ZS4KICAgICAgICAgICAgICAgIGlmICgkY29ycHMuc3FsIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAnVGV4dGUgU1FMIGF0dGVuZHUuJyB9CiAgICAgICAgICAgICAgICBTZW5kLVBzU3FsaXRlIDIwMCAkb25nbGV0LlBsYW5Fc3RpbWUoJGNvcnBzLnNxbCkKICAgICAgICAgICAgfQogICAgICAgICAgICAnZXhlY3V0ZXInIHsKICAgICAgICAgICAgICAgIGlmICgkY29ycHMuc3FsIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAnVGV4dGUgU1FMIGF0dGVuZHUuJyB9CiAgICAgICAgICAgICAgICBmb3JlYWNoICgkY2hhbXAgaW4gJ2RlYnV0JywnZmluJywncGxhZm9uZCcpIHsKICAgICAgICAgICAgICAgICAgICAkdiA9ICRjb3Jwcy4kY2hhbXAKICAgICAgICAgICAgICAgICAgICBpZiAoJG51bGwgLW5lICR2IC1hbmQgJHYgLWlzbm90IFtsb25nXSAtYW5kICR2IC1pc25vdCBbaW50XSkgeyB0aHJvdyAiRW50aWVyIGF0dGVuZHUgcG91ciAkY2hhbXAuIiB9CiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICBpZiAoJG51bGwgLW5lICRjb3Jwcy5jb3VyYW50ZSAtYW5kICRjb3Jwcy5jb3VyYW50ZSAtaXNub3QgW2Jvb2xdKSB7IHRocm93ICJNb2RlIGTigJlleMOpY3V0aW9uIGludmFsaWRlLiIgfQogICAgICAgICAgICAgICAgJHBsYWZvbmQgPSBpZiAoJG51bGwgLWVxICRjb3Jwcy5wbGFmb25kKSB7IDEwMDAgfSBlbHNlIHsgW2ludF0kY29ycHMucGxhZm9uZCB9CiAgICAgICAgICAgICAgICAkZmluID0gaWYgKCRudWxsIC1lcSAkY29ycHMuZmluKSB7IFtpbnRdJGNvcnBzLmRlYnV0IH0gZWxzZSB7IFtpbnRdJGNvcnBzLmZpbiB9CiAgICAgICAgICAgICAgICBpZiAoJG51bGwgLW5lICRjb3Jwcy5mbHV4IC1hbmQgJGNvcnBzLmZsdXggLWlzbm90IFtib29sXSkgeyB0aHJvdyAnTW9kZSBkZSBsZWN0dXJlIGludmFsaWRlLicgfQogICAgICAgICAgICAgICAgaWYgKCRjb3Jwcy5mbHV4KSB7CiAgICAgICAgICAgICAgICAgICAgaWYgKCRudWxsIC1lcSAkY29ycHMucGxhZm9uZCkgeyAkcGxhZm9uZCA9IDAgfQogICAgICAgICAgICAgICAgICAgIGVsc2VpZiAoJHBsYWZvbmQgLWx0IDEgLW9yICRwbGFmb25kIC1ndCAxMDAwMDApIHsgdGhyb3cgJ1BsYWZvbmQgaG9ycyBsaW1pdGVzLicgfQogICAgICAgICAgICAgICAgICAgICRkZWJ1dCA9IFtpbnRdJGNvcnBzLmRlYnV0CiAgICAgICAgICAgICAgICAgICAgaWYgKCEkY29ycHMuY291cmFudGUpIHsKICAgICAgICAgICAgICAgICAgICAgICAgIyBFbiBmbHV4LCBsZSBjbGllbnQgZW52b2llIHVuaXF1ZW1lbnQgbGUgZnJhZ21lbnQgZXQgc2VzIGNvb3Jkb25uw6llcyBk4oCZb3JpZ2luZS4KICAgICAgICAgICAgICAgICAgICAgICAgaWYgKCRmaW4gLW5lICRkZWJ1dCAtYW5kICgkZGVidXQgLWx0IDAgLW9yICgkZmluLSRkZWJ1dCkgLW5lICRjb3Jwcy5zcWwuTGVuZ3RoKSkgeyB0aHJvdyAnU8OpbGVjdGlvbiBpbnZhbGlkZS4nIH0KICAgICAgICAgICAgICAgICAgICAgICAgJGRlYnV0ID0gJGZpbiA9IDAKICAgICAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgICAgICAgJHJlcC5TdGF0dXNDb2RlID0gMjAwCiAgICAgICAgICAgICAgICAgICAgJHJlcC5Db250ZW50VHlwZSA9ICdhcHBsaWNhdGlvbi94LW5kanNvbjsgY2hhcnNldD11dGYtOCcKICAgICAgICAgICAgICAgICAgICAkcmVwLlNlbmRDaHVua2VkID0gJHRydWUKICAgICAgICAgICAgICAgICAgICB0cnkgeyAkb25nbGV0LkRpZmZ1c2VyUmVxdWV0ZSgkY29ycHMuc3FsLCRkZWJ1dCwkZmluLFtib29sXSRjb3Jwcy5jb3VyYW50ZSwkcGxhZm9uZCwkcmVwLk91dHB1dFN0cmVhbSkgfQogICAgICAgICAgICAgICAgICAgIGNhdGNoIHsgJHJlcC5TZW5kQ2h1bmtlZCA9ICRmYWxzZTsgdGhyb3cgfQogICAgICAgICAgICAgICAgICAgIHJldHVybgogICAgICAgICAgICAgICAgfQogICAgICAgICAgICAgICAgJHRyYXZhaWwgPSAkb25nbGV0LkxhbmNlclJlcXVldGUoJGNvcnBzLnNxbCxbaW50XSRjb3Jwcy5kZWJ1dCwkZmluLFtib29sXSRjb3Jwcy5jb3VyYW50ZSwkcGxhZm9uZCkKICAgICAgICAgICAgICAgIFNlbmQtUHNTcWxpdGUgMjAwICR0cmF2YWlsLkdldEF3YWl0ZXIoKS5HZXRSZXN1bHQoKQogICAgICAgICAgICB9CiAgICAgICAgfQogICAgfQp9Cg=="))
 $modulesServeur["sauvegarde"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("UmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBQT1NUICcvYXBpL21vZHVsZXMvc2F1dmVnYXJkZS9sYW5jZXInIHsKICAgICRiYXNlU2F1dmVnYXJkZSA9ICRudWxsCiAgICBpZiAoISRFdGF0LlNlc3Npb25zLlRyeUdldFZhbHVlKFtzdHJpbmddJGNvcnBzLmlkLFtyZWZdJGJhc2VTYXV2ZWdhcmRlKSkgewogICAgICAgIFdyaXRlLVBzU3FsaXRlRXJyZXVyIDQwNCAnQmFzZSBpbnRyb3V2YWJsZS4nCiAgICAgICAgcmV0dXJuCiAgICB9CiAgICBpZiAoJGNvcnBzLmNoZW1pbiAtaXNub3QgW3N0cmluZ10pIHsgdGhyb3cgJ0NoZW1pbiBkZSBkZXN0aW5hdGlvbiBhdHRlbmR1LicgfQogICAgZm9yZWFjaCAoJGNoYW1wIGluICdjb21wcmVzc2VyJywndmVyaWZpZXInLCdyZW1wbGFjZXInKSB7CiAgICAgICAgaWYgKCRudWxsIC1uZSAkY29ycHMuJGNoYW1wIC1hbmQgJGNvcnBzLiRjaGFtcCAtaXNub3QgW2Jvb2xdKSB7IHRocm93ICJCb29sw6llbiBhdHRlbmR1IHBvdXIgJGNoYW1wLiIgfQogICAgfQogICAgJHRyYXZhaWwgPSAkY29ycHMudHJhdmFpbAogICAgaWYgKCR0cmF2YWlsIC1pc25vdCBbc3RyaW5nXSAtb3IgJHRyYXZhaWwgLWNub3RtYXRjaCAnXlswLTlhLWZdezE2LDY0fSQnKSB7IHRocm93ICdJZGVudGlmaWFudCBkZSBzYXV2ZWdhcmRlIGludmFsaWRlLicgfQogICAgJGRlc3RpbmF0aW9uID0gR2V0LVBzU3FsaXRlQ2hlbWluICRjb3Jwcy5jaGVtaW4KICAgICRjb21wcmVzc2VyID0gW2Jvb2xdJGNvcnBzLmNvbXByZXNzZXIKICAgICRleHRlbnNpb24gPSBbSU8uUGF0aF06OkdldEV4dGVuc2lvbigkZGVzdGluYXRpb24pLlRvTG93ZXJJbnZhcmlhbnQoKQogICAgaWYgKCRjb21wcmVzc2VyIC1hbmQgJGV4dGVuc2lvbiAtbmUgJy56aXAnKSB7IHRocm93ICJVbmUgc2F1dmVnYXJkZSBjb21wcmVzc8OpZSBwb3J0ZSBs4oCZZXh0ZW5zaW9uIC56aXAuIiB9CiAgICBpZiAoISRjb21wcmVzc2VyIC1hbmQgJGV4dGVuc2lvbiAtbm90aW4gJy5zcWxpdGUnLCcuc3FsaXRlMycsJy5kYicsJy5kYjMnLCcuYmFrJykgewogICAgICAgIHRocm93ICdFeHRlbnNpb24gYXR0ZW5kdWUgOiAuc3FsaXRlLCAuc3FsaXRlMywgLmRiLCAuZGIzIG91IC5iYWsuJwogICAgfQogICAgJHNvdXJjZSA9ICRiYXNlU2F1dmVnYXJkZS5DaGVtaW4KICAgIGZvcmVhY2ggKCRhbm5leGUgaW4gJycsJy13YWwnLCctc2htJywnLWpvdXJuYWwnKSB7CiAgICAgICAgaWYgKFtzdHJpbmddOjpFcXVhbHMoJGRlc3RpbmF0aW9uLCRzb3VyY2UrJGFubmV4ZSxbU3RyaW5nQ29tcGFyaXNvbl06Ok9yZGluYWxJZ25vcmVDYXNlKSkgewogICAgICAgICAgICB0aHJvdyAiTGEgZGVzdGluYXRpb24gbmUgcGV1dCDDqnRyZSBuaSBsYSBiYXNlIGVsbGUtbcOqbWUgbmkgbOKAmXVuIGRlIHNlcyBmaWNoaWVycyBhbm5leGVzLiIKICAgICAgICB9CiAgICB9CiAgICAkZG9zc2llclNhdXZlZ2FyZGUgPSBbSU8uUGF0aF06OkdldERpcmVjdG9yeU5hbWUoJGRlc3RpbmF0aW9uKQogICAgaWYgKCFbSU8uRGlyZWN0b3J5XTo6RXhpc3RzKCRkb3NzaWVyU2F1dmVnYXJkZSkpIHsgdGhyb3cgIkRvc3NpZXIgaW50cm91dmFibGUgOiAkZG9zc2llclNhdXZlZ2FyZGUiIH0KICAgIGlmIChbSU8uRGlyZWN0b3J5XTo6RXhpc3RzKCRkZXN0aW5hdGlvbikpIHsgdGhyb3cgJ0xhIGRlc3RpbmF0aW9uIGTDqXNpZ25lIHVuIGRvc3NpZXIuJyB9CiAgICBpZiAoW0lPLkZpbGVdOjpFeGlzdHMoJGRlc3RpbmF0aW9uKSAtYW5kICEkY29ycHMucmVtcGxhY2VyKSB7CiAgICAgICAgU2VuZC1Qc1NxbGl0ZSAyMDAgKFtQc1NxbGl0ZS5Kc29uXTo6VGV4dGUoQHtjb25maXJtZXI9JHRydWU7IGNoZW1pbj0kZGVzdGluYXRpb259KSkKICAgICAgICByZXR1cm4KICAgIH0KCiAgICAjIEZpY2hpZXJzIGRlIHRyYXZhaWwgY2FjaMOpcyBkYW5zIGxlIGRvc3NpZXIgZGUgZGVzdGluYXRpb24gOiBsZSByZW5vbW1hZ2UgZmluYWwgcmVzdGUgc3VyIGxlIHZvbHVtZS4KICAgICR0ZW1wb3JhaXJlID0gW0lPLlBhdGhdOjpDb21iaW5lKCRkb3NzaWVyU2F1dmVnYXJkZSwnLicrW0lPLlBhdGhdOjpHZXRGaWxlTmFtZSgkZGVzdGluYXRpb24pKycuJyskdHJhdmFpbCsnLnBhcnRpZWwnKQogICAgJGFyY2hpdmUgPSAkdGVtcG9yYWlyZSsnLnppcCcKICAgICRjaHJvbm9TYXV2ZWdhcmRlID0gW0RpYWdub3N0aWNzLlN0b3B3YXRjaF06OlN0YXJ0TmV3KCkKICAgICRyZXAuU3RhdHVzQ29kZSA9IDIwMAogICAgJHJlcC5Db250ZW50VHlwZSA9ICdhcHBsaWNhdGlvbi94LW5kanNvbjsgY2hhcnNldD11dGYtOCcKICAgICRyZXAuU2VuZENodW5rZWQgPSAkdHJ1ZQogICAgJGZsdXggPSAkcmVwLk91dHB1dFN0cmVhbQogICAgdHJ5IHsKICAgICAgICAkYmlsYW4gPSBbUHNTcWxpdGUuU2F1dmVnYXJkZV06OkNvcGllcigkc291cmNlLCR0ZW1wb3JhaXJlLCR0cmF2YWlsLCRmbHV4LFtib29sXSRjb3Jwcy52ZXJpZmllcikKICAgICAgICAkcHJvZHVpdCA9ICR0ZW1wb3JhaXJlCiAgICAgICAgaWYgKCRjb21wcmVzc2VyKSB7CiAgICAgICAgICAgIFtQc1NxbGl0ZS5TYXV2ZWdhcmRlXTo6RWNyaXJlKCRmbHV4LEB7ZXRhcGU9J2NvbXByZXNzaW9uJ30pCiAgICAgICAgICAgIHRyeSB7IEFkZC1UeXBlIC1Bc3NlbWJseU5hbWUgU3lzdGVtLklPLkNvbXByZXNzaW9uLFN5c3RlbS5JTy5Db21wcmVzc2lvbi5GaWxlU3lzdGVtIH0KICAgICAgICAgICAgY2F0Y2ggeyBBZGQtVHlwZSAtQXNzZW1ibHlOYW1lIFN5c3RlbS5JTy5Db21wcmVzc2lvbixTeXN0ZW0uSU8uQ29tcHJlc3Npb24uWmlwRmlsZSB9CiAgICAgICAgICAgICRleHRlbnNpb25Tb3VyY2UgPSBbSU8uUGF0aF06OkdldEV4dGVuc2lvbigkc291cmNlKQogICAgICAgICAgICBpZiAoISRleHRlbnNpb25Tb3VyY2UpIHsgJGV4dGVuc2lvblNvdXJjZSA9ICcuc3FsaXRlJyB9CiAgICAgICAgICAgICRlbnRyZWUgPSBbSU8uUGF0aF06OkdldEZpbGVOYW1lV2l0aG91dEV4dGVuc2lvbigkZGVzdGluYXRpb24pKyRleHRlbnNpb25Tb3VyY2UKICAgICAgICAgICAgJHppcCA9IFtJTy5Db21wcmVzc2lvbi5aaXBGaWxlXTo6T3BlbigkYXJjaGl2ZSxbSU8uQ29tcHJlc3Npb24uWmlwQXJjaGl2ZU1vZGVdOjpDcmVhdGUpCiAgICAgICAgICAgIHRyeSB7CiAgICAgICAgICAgICAgICAkbnVsbCA9IFtJTy5Db21wcmVzc2lvbi5aaXBGaWxlRXh0ZW5zaW9uc106OkNyZWF0ZUVudHJ5RnJvbUZpbGUoJHppcCwkdGVtcG9yYWlyZSwkZW50cmVlLFtJTy5Db21wcmVzc2lvbi5Db21wcmVzc2lvbkxldmVsXTo6T3B0aW1hbCkKICAgICAgICAgICAgfSBmaW5hbGx5IHsgJHppcC5EaXNwb3NlKCkgfQogICAgICAgICAgICAkcHJvZHVpdCA9ICRhcmNoaXZlCiAgICAgICAgfQogICAgICAgIGlmIChbSU8uRmlsZV06OkV4aXN0cygkZGVzdGluYXRpb24pKSB7CiAgICAgICAgICAgIGlmICghJGNvcnBzLnJlbXBsYWNlcikgeyB0aHJvdyAnTGUgZmljaGllciBkZSBkZXN0aW5hdGlvbiBlc3QgYXBwYXJ1IHBlbmRhbnQgbGEgc2F1dmVnYXJkZS4nIH0KICAgICAgICAgICAgW0lPLkZpbGVdOjpEZWxldGUoJGRlc3RpbmF0aW9uKQogICAgICAgIH0KICAgICAgICBbSU8uRmlsZV06Ok1vdmUoJHByb2R1aXQsJGRlc3RpbmF0aW9uKQogICAgICAgICRmaW4gPSBAewogICAgICAgICAgICBmaW49JHRydWU7IG1lc3NhZ2VzPUAoKTsgY2hlbWluPSRkZXN0aW5hdGlvbjsgb2N0ZXRzPShbSU8uRmlsZUluZm9dOjpuZXcoJGRlc3RpbmF0aW9uKSkuTGVuZ3RoCiAgICAgICAgICAgIHBhZ2VzPSRiaWxhbi5wYWdlczsgdGFpbGxlUGFnZT0kYmlsYW4udGFpbGxlUGFnZTsgY29tcHJlc3NlPSRjb21wcmVzc2VyOyBkdXJlZU1zPSRjaHJvbm9TYXV2ZWdhcmRlLkVsYXBzZWRNaWxsaXNlY29uZHMKICAgICAgICB9CiAgICAgICAgaWYgKCRiaWxhbi5Db250YWluc0tleSgndmVyaWZpY2F0aW9uJykpIHsgJGZpbi52ZXJpZmljYXRpb24gPSAkYmlsYW4udmVyaWZpY2F0aW9uIH0KICAgICAgICBbUHNTcWxpdGUuU2F1dmVnYXJkZV06OkVjcmlyZSgkZmx1eCwkZmluKQogICAgfSBjYXRjaCB7CiAgICAgICAgIyBMZSBwYXF1ZXQgZmluYWwgcG9ydGUgwqsgbWVzc2FnZXMgwrssIGNvbW1lIGxlIGJpbGFuIGTigJl1bmUgcmVxdcOqdGUgOiBsZSBjbGllbnQgbGUgcmVjb25uYcOudCBhaW5zaS4KICAgICAgICAkZSA9ICRfLkV4Y2VwdGlvbi5HZXRCYXNlRXhjZXB0aW9uKCkKICAgICAgICAkaW50ZXJyb21wdWUgPSAkZSAtaXMgW09wZXJhdGlvbkNhbmNlbGVkRXhjZXB0aW9uXQogICAgICAgIHRyeSB7IFtQc1NxbGl0ZS5TYXV2ZWdhcmRlXTo6RWNyaXJlKCRmbHV4LEB7bWVzc2FnZXM9QCgpOyBlcnJldXI9JGUuTWVzc2FnZTsgaW50ZXJyb21wdWU9JGludGVycm9tcHVlfSkgfSBjYXRjaCB7IH0KICAgIH0gZmluYWxseSB7CiAgICAgICAgW1BzU3FsaXRlLlNhdXZlZ2FyZGVdOjpOZXR0b3llcigkdGVtcG9yYWlyZSkKICAgICAgICBbUHNTcWxpdGUuU2F1dmVnYXJkZV06Ok5ldHRveWVyKCRhcmNoaXZlKQogICAgfQp9CgpSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgJy9hcGkvbW9kdWxlcy9zYXV2ZWdhcmRlL2ludGVycm9tcHJlJyB7CiAgICBTZW5kLVBzU3FsaXRlIDIwMCAoW1BzU3FsaXRlLkpzb25dOjpUZXh0ZShAe2ludGVycm9tcHU9W1BzU3FsaXRlLlNhdXZlZ2FyZGVdOjpJbnRlcnJvbXByZShbc3RyaW5nXSRjb3Jwcy50cmF2YWlsKX0pKQp9Cg=="))
+$modulesServeur["scripts"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("UmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBHRVQgJy9hcGkvbW9kdWxlcy9zY3JpcHRzL29iamV0cycgewogICAgJGJhc2VTY3JpcHRzID0gJG51bGwKICAgIGlmICghJEV0YXQuU2Vzc2lvbnMuVHJ5R2V0VmFsdWUoW3N0cmluZ10kci5RdWVyeVN0cmluZ1snaWQnXSxbcmVmXSRiYXNlU2NyaXB0cykpIHsKICAgICAgICBXcml0ZS1Qc1NxbGl0ZUVycmV1ciA0MDQgJ0Jhc2UgaW50cm91dmFibGUuJwogICAgICAgIHJldHVybgogICAgfQogICAgIyBDb25uZXhpb24gZMOpZGnDqWUgZW4gbGVjdHVyZSBzZXVsZSA6IGxhIHNlc3Npb24gcmVzdGUgbGlicmUgcG91ciBsYSBmZW7DqnRyZSBTUUwuCiAgICBTZW5kLVBzU3FsaXRlIDIwMCAoW1BzU3FsaXRlLlNjcmlwdHNdOjpPYmpldHMoJGJhc2VTY3JpcHRzLkNoZW1pbikpCn0KClJlZ2lzdGVyLVBzU3FsaXRlUm91dGUgUE9TVCAnL2FwaS9tb2R1bGVzL3NjcmlwdHMvZ2VuZXJlcicgewogICAgJGJhc2VTY3JpcHRzID0gJG51bGwKICAgIGlmICghJEV0YXQuU2Vzc2lvbnMuVHJ5R2V0VmFsdWUoW3N0cmluZ10kY29ycHMuaWQsW3JlZl0kYmFzZVNjcmlwdHMpKSB7CiAgICAgICAgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDA0ICdCYXNlIGludHJvdXZhYmxlLicKICAgICAgICByZXR1cm4KICAgIH0KICAgICR0cmF2YWlsID0gJGNvcnBzLnRyYXZhaWwKICAgIGlmICgkdHJhdmFpbCAtaXNub3QgW3N0cmluZ10gLW9yICR0cmF2YWlsIC1jbm90bWF0Y2ggJ15bMC05YS1mXXsxNiw2NH1ceicpIHsgdGhyb3cgJ0lkZW50aWZpYW50IGRlIGfDqW7DqXJhdGlvbiBpbnZhbGlkZS4nIH0KICAgIGZvcmVhY2ggKCRjaGFtcCBpbiAnc2NoZW1hJywnZG9ubmVlcycsJ3RyYW5zYWN0aW9uJywnY2xlc0V0cmFuZ2VyZXMnLCdzZXF1ZW5jZScsJ3JlbXBsYWNlcicpIHsKICAgICAgICBpZiAoJG51bGwgLW5lICRjb3Jwcy4kY2hhbXAgLWFuZCAkY29ycHMuJGNoYW1wIC1pc25vdCBbYm9vbF0pIHsgdGhyb3cgIkJvb2zDqWVuIGF0dGVuZHUgcG91ciAkY2hhbXAuIiB9CiAgICB9CiAgICAkb3B0aW9ucyA9IFtQc1NxbGl0ZS5PcHRpb25zU2NyaXB0XTo6bmV3KCkKICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLnNjaGVtYSkgeyAkb3B0aW9ucy5TY2hlbWEgPSAkY29ycHMuc2NoZW1hIH0KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLmRvbm5lZXMpIHsgJG9wdGlvbnMuRG9ubmVlcyA9ICRjb3Jwcy5kb25uZWVzIH0KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLnRyYW5zYWN0aW9uKSB7ICRvcHRpb25zLlRyYW5zYWN0aW9uID0gJGNvcnBzLnRyYW5zYWN0aW9uIH0KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLmNsZXNFdHJhbmdlcmVzKSB7ICRvcHRpb25zLkNsZXNFdHJhbmdlcmVzT2ZmID0gJGNvcnBzLmNsZXNFdHJhbmdlcmVzIH0KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLnNlcXVlbmNlKSB7ICRvcHRpb25zLlNlcXVlbmNlID0gJGNvcnBzLnNlcXVlbmNlIH0KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLmV4aXN0YW50cykgewogICAgICAgIGlmICgkY29ycHMuZXhpc3RhbnRzIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAnVHJhaXRlbWVudCBkZXMgb2JqZXRzIGV4aXN0YW50cyBpbmNvbm51LicgfQogICAgICAgICRvcHRpb25zLkV4aXN0YW50cyA9ICRjb3Jwcy5leGlzdGFudHMKICAgIH0KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLmxpZ25lc1Bhckluc2VydCkgewogICAgICAgIGlmICgkY29ycHMubGlnbmVzUGFySW5zZXJ0IC1pc25vdCBbaW50XSAtYW5kICRjb3Jwcy5saWduZXNQYXJJbnNlcnQgLWlzbm90IFtsb25nXSkgewogICAgICAgICAgICB0aHJvdyAnTm9tYnJlIGVudGllciBhdHRlbmR1IHBvdXIgbGlnbmVzUGFySW5zZXJ0LicKICAgICAgICB9CiAgICAgICAgIyBWYWxldXIgcmFtZW7DqWUganVzdGUgaG9ycyBib3JuZXMgc2kgYmVzb2luIDogVmFsaWRlciBkb25uZSBhbG9ycyBsZSBtZXNzYWdlIGRlcyBsaW1pdGVzLgogICAgICAgICRwbGFmb25kID0gW2xvbmddW1BzU3FsaXRlLlNjcmlwdHNdOjpMaWduZXNQYXJJbnNlcnRNYXggKyAxCiAgICAgICAgJG9wdGlvbnMuTGlnbmVzUGFySW5zZXJ0ID0gW2ludF1bTWF0aF06Ok1heChbbG9uZ10wLFtNYXRoXTo6TWluKFtsb25nXSRjb3Jwcy5saWduZXNQYXJJbnNlcnQsJHBsYWZvbmQpKQogICAgfQogICAgZm9yZWFjaCAoJGNoYW1wIGluICd0YWJsZXMnLCd2dWVzJywnaW5kZXgnLCdkZWNsZW5jaGV1cnMnKSB7CiAgICAgICAgJHZhbGV1ciA9ICRjb3Jwcy4kY2hhbXAKICAgICAgICAkbm9tcyA9IFtDb2xsZWN0aW9ucy5HZW5lcmljLkxpc3Rbc3RyaW5nXV06Om5ldygpCiAgICAgICAgaWYgKCRudWxsIC1uZSAkdmFsZXVyKSB7CiAgICAgICAgICAgIGlmICgkdmFsZXVyIC1pc25vdCBbYXJyYXldKSB7IHRocm93ICJMaXN0ZSBkZSBub21zIGF0dGVuZHVlIHBvdXIgJGNoYW1wLiIgfQogICAgICAgICAgICBmb3JlYWNoICgkbm9tIGluICR2YWxldXIpIHsKICAgICAgICAgICAgICAgIGlmICgkbm9tIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAiTGlzdGUgZGUgbm9tcyBhdHRlbmR1ZSBwb3VyICRjaGFtcC4iIH0KICAgICAgICAgICAgICAgICRub21zLkFkZCgkbm9tKQogICAgICAgICAgICB9CiAgICAgICAgfQogICAgICAgIHN3aXRjaCAoJGNoYW1wKSB7CiAgICAgICAgICAgICd0YWJsZXMnIHsgJG9wdGlvbnMuVGFibGVzID0gJG5vbXMuVG9BcnJheSgpIH0KICAgICAgICAgICAgJ3Z1ZXMnIHsgJG9wdGlvbnMuVnVlcyA9ICRub21zLlRvQXJyYXkoKSB9CiAgICAgICAgICAgICdpbmRleCcgeyAkb3B0aW9ucy5JbmRleCA9ICRub21zLlRvQXJyYXkoKSB9CiAgICAgICAgICAgICdkZWNsZW5jaGV1cnMnIHsgJG9wdGlvbnMuRGVjbGVuY2hldXJzID0gJG5vbXMuVG9BcnJheSgpIH0KICAgICAgICB9CiAgICB9CiAgICBbUHNTcWxpdGUuU2NyaXB0c106OlZhbGlkZXIoJG9wdGlvbnMpCgogICAgIyBTYW5zIGNoZW1pbiwgbGUgdGV4dGUgZHUgc2NyaXB0IHBhcnQgZGFucyBsZSBmbHV4IHBvdXIgbOKAmWFwZXLDp3UuCiAgICAkZGVzdGluYXRpb24gPSAkbnVsbAogICAgaWYgKCRudWxsIC1uZSAkY29ycHMuY2hlbWluKSB7CiAgICAgICAgaWYgKCRjb3Jwcy5jaGVtaW4gLWlzbm90IFtzdHJpbmddKSB7IHRocm93ICdDaGVtaW4gZGUgZGVzdGluYXRpb24gYXR0ZW5kdS4nIH0KICAgICAgICAkZGVzdGluYXRpb24gPSBHZXQtUHNTcWxpdGVDaGVtaW4gJGNvcnBzLmNoZW1pbgogICAgICAgIGlmIChbSU8uUGF0aF06OkdldEV4dGVuc2lvbigkZGVzdGluYXRpb24pIC1uZSAnLnNxbCcpIHsgdGhyb3cgIkxlIHNjcmlwdCBz4oCZZW5yZWdpc3RyZSBkYW5zIHVuIGZpY2hpZXIgLnNxbC4iIH0KICAgICAgICBpZiAoW0lPLlBhdGhdOjpHZXRGaWxlTmFtZSgkZGVzdGluYXRpb24pIC1tYXRjaCAnXihjb258cHJufGF1eHxudWx8Y29tWzEtOV18bHB0WzEtOV0pICpcLicpIHsKICAgICAgICAgICAgdGhyb3cgJ0NlIG5vbSBkZSBmaWNoaWVyIGVzdCByw6lzZXJ2w6kgcGFyIFdpbmRvd3MuJwogICAgICAgIH0KICAgICAgICBmb3JlYWNoICgkc2Vzc2lvbk91dmVydGUgaW4gJEV0YXQuU2Vzc2lvbnMuVmFsdWVzKSB7CiAgICAgICAgICAgIGZvcmVhY2ggKCRhbm5leGUgaW4gJycsJy13YWwnLCctc2htJywnLWpvdXJuYWwnKSB7CiAgICAgICAgICAgICAgICBpZiAoW3N0cmluZ106OkVxdWFscygkZGVzdGluYXRpb24sJHNlc3Npb25PdXZlcnRlLkNoZW1pbiskYW5uZXhlLFtTdHJpbmdDb21wYXJpc29uXTo6T3JkaW5hbElnbm9yZUNhc2UpKSB7CiAgICAgICAgICAgICAgICAgICAgdGhyb3cgIkxhIGRlc3RpbmF0aW9uIG5lIHBldXQgw6p0cmUgbmkgbGEgYmFzZSBlbGxlLW3Dqm1lIG5pIHVuZSBhdXRyZSBiYXNlIG91dmVydGUgbmkgbOKAmXVuIGRlIGxldXJzIGZpY2hpZXJzIGFubmV4ZXMuIgogICAgICAgICAgICAgICAgfQogICAgICAgICAgICB9CiAgICAgICAgfQogICAgICAgICRkb3NzaWVyU2NyaXB0ID0gW0lPLlBhdGhdOjpHZXREaXJlY3RvcnlOYW1lKCRkZXN0aW5hdGlvbikKICAgICAgICBpZiAoIVtJTy5EaXJlY3RvcnldOjpFeGlzdHMoJGRvc3NpZXJTY3JpcHQpKSB7IHRocm93ICJEb3NzaWVyIGludHJvdXZhYmxlIDogJGRvc3NpZXJTY3JpcHQiIH0KICAgICAgICBpZiAoW0lPLkRpcmVjdG9yeV06OkV4aXN0cygkZGVzdGluYXRpb24pKSB7IHRocm93ICdMYSBkZXN0aW5hdGlvbiBkw6lzaWduZSB1biBkb3NzaWVyLicgfQogICAgICAgIGlmIChbSU8uRmlsZV06OkV4aXN0cygkZGVzdGluYXRpb24pIC1hbmQgISRjb3Jwcy5yZW1wbGFjZXIpIHsKICAgICAgICAgICAgU2VuZC1Qc1NxbGl0ZSAyMDAgKFtQc1NxbGl0ZS5Kc29uXTo6VGV4dGUoQHtjb25maXJtZXI9JHRydWU7IGNoZW1pbj0kZGVzdGluYXRpb259KSkKICAgICAgICAgICAgcmV0dXJuCiAgICAgICAgfQogICAgfQoKICAgICRyZXAuU3RhdHVzQ29kZSA9IDIwMAogICAgJHJlcC5Db250ZW50VHlwZSA9ICdhcHBsaWNhdGlvbi94LW5kanNvbjsgY2hhcnNldD11dGYtOCcKICAgICRyZXAuU2VuZENodW5rZWQgPSAkdHJ1ZQogICAgJGZsdXggPSAkcmVwLk91dHB1dFN0cmVhbQogICAgdHJ5IHsKICAgICAgICAkYmlsYW4gPSBbUHNTcWxpdGUuU2NyaXB0c106OkdlbmVyZXIoJGJhc2VTY3JpcHRzLkNoZW1pbiwkb3B0aW9ucywkdHJhdmFpbCwkZGVzdGluYXRpb24sW2Jvb2xdJGNvcnBzLnJlbXBsYWNlciwkZmx1eCkKICAgICAgICAkYmlsYW5bJ2ZpbiddID0gJHRydWUKICAgICAgICAkYmlsYW5bJ21lc3NhZ2VzJ10gPSBAKCkKICAgICAgICBbUHNTcWxpdGUuU2NyaXB0c106OkVjcmlyZSgkZmx1eCwkYmlsYW4pCiAgICB9IGNhdGNoIHsKICAgICAgICAjIExlIHBhcXVldCBmaW5hbCBwb3J0ZSDCqyBtZXNzYWdlcyDCuywgY29tbWUgbGUgYmlsYW4gZOKAmXVuZSByZXF1w6p0ZSA6IGxlIGNsaWVudCBsZSByZWNvbm5hw650IGFpbnNpLgogICAgICAgICRlID0gJF8uRXhjZXB0aW9uLkdldEJhc2VFeGNlcHRpb24oKQogICAgICAgICRwYXF1ZXQgPSBAe21lc3NhZ2VzPUAoKTsgZXJyZXVyPSRlLk1lc3NhZ2U7IGludGVycm9tcHVlPSgkZSAtaXMgW09wZXJhdGlvbkNhbmNlbGVkRXhjZXB0aW9uXSl9CiAgICAgICAgaWYgKCRlIC1pcyBbUHNTcWxpdGUuU2NyaXB0VHJvcEdyYW5kXSkgeyAkcGFxdWV0LnRyb3BHcmFuZCA9ICR0cnVlIH0KICAgICAgICB0cnkgeyBbUHNTcWxpdGUuU2NyaXB0c106OkVjcmlyZSgkZmx1eCwkcGFxdWV0KSB9IGNhdGNoIHsgfQogICAgfQp9CgpSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgJy9hcGkvbW9kdWxlcy9zY3JpcHRzL2ludGVycm9tcHJlJyB7CiAgICBTZW5kLVBzU3FsaXRlIDIwMCAoW1BzU3FsaXRlLkpzb25dOjpUZXh0ZShAe2ludGVycm9tcHU9W1BzU3FsaXRlLlNjcmlwdHNdOjpJbnRlcnJvbXByZShbc3RyaW5nXSRjb3Jwcy50cmF2YWlsKX0pKQp9Cg=="))
 $chrono.Restart()
 $fichiers = @{}
 $utf8 = [Text.Encoding]::UTF8
@@ -7546,7 +8505,7 @@ $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::De
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/icones.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
-$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAJ2WQW7bMBBF9wFyB5XryEJ3RSF5l0WALlqkF2DIsTUJRSrDkRLfvqRVI4pC04YWBuHh//MfPTbl+pt2ig89FC13ZntTx6Uw0u4bsSMRCyB1WDpgWahWkgduxMC78oc4la3soBEjwlvviEWhnGWwQfaGmttGw4gKyuObuwItMkpTeiUNNN9jE4P2pSAwjcBgFUVLsGuElix/3sV9Rjaw/f1YPv759fD3vq6mwtzo+WDAtwB8sve+9K8GGTbKe3FBLPveoJKMzl4jBx36DhQDTvLq/+f05PQhLBrHAnUjSCq0ILZ1FSqh7hVhz4UnNR0W/ObZx+1pY6EYwWpHVU8gFW+GTl8hDgO8pGR453zw/IAZ2Z7QGMgpCPbombKaauKpZNmT690C7DY/iqpzejBz93Egt4uIL6plRgroidwQDujsSqSZPwuVyUlhxeGEL2qpnbWwnOO1bMsmWcBLiSlK7OJlUCo/rgOc+bNsmZwkltXwvpLoaM3DJLunOJ4dWh5o7fg+7Fme8ykppk5ivLilVbCOat4gy5VLSpHFHy0hfLm1rgWb+bNcmZwUFoFqgcJrHdWHPQt1PiXN9DqEA6wlmswXeNIJKRovhxH2kvRKoJk/y3Qu57N8/phfyKrjg7uupr9B/wBxrEUcFwkAAA=="))
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAJ2WwW7cIBCG75XyDg7neK3eqsreWw+VemiUvgCB2fUkGJxh7GTfvmB3Fdch7MoHC3n4f/6PHS+ivtVO8amHouXO7L/UcSiMtMdGHEjEAkgdhg5YFqqV5IEbMfCh/CbOZSs7aMSI8No7YlEoZxlskL2i5rbRMKKCcnq5K9AiozSlV9JA8zUuYtA+FwSmERisomgJDo3QkuX3uzjPyAb2vx/Kh/tfP//8qKu5sDR6PhnwLQCf7b0v/YtBhp3yXlwQy743qCSjs9fIQYd1B4oBZ3n173d6dPoUBo1jgboRJBVaEPu6CpVQ94qw58KTmjcLfvfk4/Q8sVKMYLWjqieQindDp68QhwZeUjK8cT54ucGM7EhoDOQUBEf0TFlNNfNUsuzJ9W4FdpNvRdU5PZile2rIzSrig2qdkQJ6JDeEDTq7EWnhz0JlclJYsTnhQy21sxbWfbyWbb1IFvBSYooSu3gYlMqP2wAX/ixbJieJZTW8bSSarHmY5OopjieHlgfa2r53e5bn85QUUycxHtzSKthGtVwgy5VLSpHFPy0hfDi1rgVb+LNcmZwUFoFqgcKzjerdnoX6PCXN9DKEDWwlms0XeNIJKRovhxGOkvRGoIU/y5TJSWJNtY0f09mcB0ol/K9dXjpWsmq6RtTVfCn7C3E4rjylCQAA"))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/"] = @{Type="text/html"; Texte=$lecteur.ReadToEnd()}
@@ -7661,6 +8620,16 @@ $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::De
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/modules/sauvegarde.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAKVW246bMBB971f4pVKo4gjY7WoLUv/FwABeGduyTS6t+u8dc0mAQKJuX5KA7TnHc87M5JAroy21ueHaWfKbNMxUXCZHZnaUAn0NUqJZUXBZXd99x3dM8EpSC6JMSgFnah0zLiUnXrg6abjc/XgP9XlPcibyXRSGXwklMflGbnGDIP1CSMGtFuySVIYXKamYniGrI5hSqFPCWqdS8ufLweYUpAMHSHX7bHxjTTPlnGquSy+4lClTgBlXIn0mVgleDOT8arAAq+NbasKUlEo6avkvGMI6Gr1N6NKTQTJMXk41GFiE0rNI/ZJVrcn9lbrAJWu4uAyhNTLLgeaqgGAVOH4KrLIP6LR9nDBUjfb6hfOT9xn3kiMZL3yH6D9GT3AHjU1yf8ak5KO1jpcX5I/P0iVWM7xNBu4EIO859LCZQrml3RP/wHLH8eEp+nqonDmolOGwcn/8pEgWXzmfYNE20iYGNDC384ajJXd7n5aGnXfe097HexLH6OxgT6LSoIdnuC/3uAi7zkxw2+XUf2P5XAQkUkkU7WaOsfDw57Z0kZeOnWkNvKpd0rHbqJwe8pAz64Gnck1reJnYPjN0/RZSNRhqy38rluKyVKPR50aOrkGPvIBefKm6HD2svBsZpZdW6dM1o/Fp2d//RXZLDpVRrUaEmjV68PJIcL7mLzhl+KSat2Js2aySno1l3HZu7GGi3ia4Zz4Ahn20D05+Tg56XyTRqqjaqMqAtUjsYZu5SZxxwVb2rmrj3T30D5/9ZUgylWExvuKAhCScgxYOcTG2MqOH4Oxm7affVsyM91gUhquOWwsNklwZoyOPcSgJKN1snvZhGswhq6aOx2NTTZ+w0GDylmZC5Z/p9sPx/+j2cxByXx89xF3soXf5Ynt96/43vIXHesny2tNqXhR+evRzfGuAD1PesIK3dqBlBpn/AhggRAr3CAAA"))
+$gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+$lecteur = [IO.StreamReader]::new($gz,$utf8)
+$fichiers["/modules/scripts.css"] = @{Type="text/css"; Texte=$lecteur.ReadToEnd()}
+$lecteur.Dispose()
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
+$gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+$lecteur = [IO.StreamReader]::new($gz,$utf8)
+$fichiers["/modules/scripts.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
+$lecteur.Dispose()
 $buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
@@ -7730,6 +8699,11 @@ $buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAHVTS27bQ
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/textes/sauvegarde.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
+$lecteur.Dispose()
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
+$gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+$lecteur = [IO.StreamReader]::new($gz,$utf8)
+$fichiers["/textes/scripts.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
 $buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAFVU227bMAx931ckwuBKM+vm0vTBieovGPYBrgdkjRJnSCRBl11Q599HWZK7vtgSeXhIHtKeH718dWclqQTB3oj68VO8OsK5+6uFOs7EH62Ms0VBvDyI41mKA5ln51Ud/EU08VUlKBeU1STTvjPF6KKI72p/PTTxSAWrZdW7a4i8UdefLUxVsbdfezOTfDIIcODBRrvZunbR8cX2qAwNBs2XW71z1UXIk+u3uiwjsOeuxUsHKhy6hoa4gffNsl6Bb6OzY7Vry1J32zXn6LOBW9WP6bLs+LdRnWpv7fkkaTANw9sNFKs3I2g08WxnbaQLJE8TSTaWXJWE1BhkOMqh9eUvVRAaVNhgSwhIf7l0jIGttLc9NQwUVtTE0lc19qDvV9g9hJa4YaxOSMVuRjhv5MzeQHApfs++7vU22SYpXdTGY/qTcKPwLIP8MFCfI0FUNgHAY0HBk24xkgV0xIB/n5Vkb3kw49j4EizHxkx4aI59QP8BvUSVfFFQiXyW28oIfdm/Cvrw/cV+eZH4GPLh88MJCGGMNTo2vQCJa1Gv3yksa2hyrkcnVrBi9SoiSFVVuJ0cd1tmjkeELSYEeuaTawMLmC9CBv/MN5iA2mGYy6IIk/cMDQnoEWjBhWRPDOT/DiTPDjYqgauDy6t2Mi+sCgurMCYp0VMGYZ5s2vBj2PadbFWXY44Yg0NGS3vsYAxsyC60JhoaCFBp3WHWNS5IycW40Ai5v0/tk+cEzgNCHBdlWP/aNAJ9pgkji9F35C6gh4HcxTBc33qiCPmQBlXCJgifiDfguE3k5GE0I8DvNsgzxsb6y2XHIkmeo+Ya6wikGvIl6rlCNX1w4MTIjKSiXtx0ktPJfKhuFXWYcpD5JAVW+ggpS/6GRgnxv4Qzw3R7c/JXIZ2FFr/NNIPnZeNrj0G3G9t++gd9+6daVAUAAA=="))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
