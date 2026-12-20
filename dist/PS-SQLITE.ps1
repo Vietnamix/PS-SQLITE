@@ -1243,8 +1243,7 @@ public sealed partial class Session : IDisposable {
                             courante = c;
                             if (fermeture) c.Interrompre();
                         }
-                        try { travail(c); }
-                        finally { lock (verrou) courante = null; }
+                        travail(c);
                         c.FermerCurseurInterrompu();
                     }
                     c.FermerCurseur("fermeture");
@@ -1283,6 +1282,8 @@ public sealed partial class Session : IDisposable {
                 catch (Exception e) { erreur = e; }
                 // Inclure les échecs après BEGIN. Seul ce thread consulte SQLite.
                 lock (verrou) {
+                    // Retirer le travail avant de publier sa fin aux appelants.
+                    courante = null;
                     transaction = c.TransactionOuverte;
                     travaux--;
                 }
