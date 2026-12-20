@@ -68,6 +68,7 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/modules/proprietes/mesurer` | `{id, type, nom, mesure, travail}` ; `mesure` : `lignes` ou `taille` ; `travail` comme pour la sauvegarde | Comptage ou taille `dbstat` sur une connexion enfant, `{interrompu:true}` après un arrêt |
 | `POST /api/modules/proprietes/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune mesure de ce nom n’est en cours |
 | `POST /api/modules/recherche` | `{id, texte, casse?, accents?, motEntier?, expression?, types?, lieux?}` | `{objets[], total, objetsTrouves, parcourus, schemas[], tronque, avertissements[], dureeMs}` : [recherche dans le schéma](#recherche-dans-le-schéma), lecture seule, permise avec `-LectureSeule` |
+| `POST /api/modules/index/…` | `charger`, `valider`, `appliquer`, `interrompre`, `supprimer`, `redondances` | Concepteur d’index et rapport des index redondants : voir [Index](#index) |
 | `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités
@@ -299,3 +300,24 @@ Les trois premières actions sont accessibles en lecture seule. Pour tester une 
 Un premier appel d’écriture retourne `{confirmer:true, accord, dependances, lignes}`. Le nombre `lignes` est renseigné pour la suppression d’une table et vaut `null` autrement. Affichez la cible, le nouveau nom éventuel, les dépendances et le nombre de lignes avant de demander l’accord explicite de l’utilisateur. En cas de refus, arrêtez-vous. Après accord, répétez la demande avec le jeton `accord`. Seule la dernière proposition de cette connexion est en attente. Le serveur compare la demande, la version du schéma, les dépendances et le comptage sous `BEGIN IMMEDIATE`. Un écart donne une nouvelle proposition à confirmer. Aucun verrou n’est conservé pendant la décision. Une réussite renvoie `{confirmer:false}` après COMMIT. Une erreur entraîne un retour arrière. Relisez le schéma après réussite.
 
 Le remplacement d’une vue conserve ses déclencheurs attachés. Le renommage d’une table s’appuie sur ALTER TABLE. Pour une table, la liste des dépendances inclut les clés étrangères entrantes de `main` et leur action ON DELETE. Le repérage des citations dans les vues et déclencheurs est lexical et direct.
+
+## Index
+
+Les routes du module `index` reçoivent des POST JSON authentifiés et travaillent sur le schéma `main` de la session `id`, par son thread propriétaire. Le [guide du module](INDEX.md) décrit l’interface et les règles du rapport.
+
+Une définition d’index est un objet `{table, nom, unique?, where?, termes[]}`. Chaque terme vaut `{colonne}` ou `{expression}`, avec `desc?` (booléen) et `collation?` (nom pris dans `collations`). `where` est la condition d’un index partiel, le mot WHERE initial étant toléré. Au plus 64 termes. Le serveur construit toujours lui-même le SQL : `CREATE [UNIQUE] INDEX "main"."nom" ON "table" (terme ASC|DESC, …)` puis, le cas échéant, `WHERE condition` sur une seconde ligne. Les noms de table, d’index et de colonnes sont cités en doublant les guillemets internes ; une collation qui n’est pas un identifiant simple l’est aussi.
+
+| Route sous `/api/modules/index/` | Entrée | Réponse |
+| --- | --- | --- |
+| `charger` | `{id, table, index?}` | `{table, colonnes[{nom, type, primaire}], collations[], noms[], index?}`. `noms` liste tous les noms de `sqlite_master` pour le contrôle du nom. Avec `index`, `index` vaut `{nom, table, unique, where, sql, termes[{colonne, expression, desc, collation}]}` relu depuis `sqlite_master`. 400 pour un index automatique, une vue, une table virtuelle ou interne, ou une définition que le concepteur ne sait pas relire |
+| `valider` | `{id, definition, ancien?}` | `{valide, sql, erreur?, position?, code?}`. Préparation par `sqlite3_prepare_v2` sans exécution. `position` est en unités UTF-16 dans `sql`, ou -1. Avec `ancien` égal au nouveau nom, la préparation se fait sous un nom d’essai pour ne pas buter sur l’index existant |
+| `appliquer` | `{id, definition, travail, ancien?, ancienSql?}` ; `travail` : 16 à 64 chiffres hexadécimaux minuscules | `{sql, script, nom, table, modification, stocke, dureeMs}` après COMMIT. `ancienSql` est obligatoire avec `ancien` |
+| `interrompre` | `{travail}` | `{interrompu}` : `false` si aucune application de ce nom n’est en cours ou en attente |
+| `supprimer` | `{id, nom, sql}` | `{supprime:true, sql}` après `DROP INDEX` |
+| `redondances` | `{id}` | `{analyse, tables, index, dureeMs, constats[]}` sans aucune écriture |
+
+`appliquer` refuse la lecture seule (403) et une transaction déjà ouverte sur la connexion de base (400). Il ouvre `BEGIN IMMEDIATE`. Pour une modification (`ancien`), il vérifie que l’index existe, n’est pas automatique, appartient à la même table et que son SQL stocké est encore exactement `ancienSql`, puis exécute `DROP INDEX` et `CREATE INDEX` dans la même transaction. Toute erreur, dont les doublons d’un UNIQUE (code 19), entraîne un retour arrière complet : l’ancien index reste en place. Le message est traduit en français, complété pour un UNIQUE du nombre de groupes en double et d’un exemple, et suivi du texte d’origine de SQLite. Une interruption donne le code 9 et le message « Application interrompue : la base n’a pas été modifiée. ». L’identifiant `travail` est inscrit avant la mise en file : une interruption demandée pendant l’attente est prise en compte au démarrage. La confirmation est demandée par l’interface avant l’appel.
+
+`supprimer` refuse la lecture seule (403), une transaction ouverte, un index automatique et un index dont le SQL stocké n’est plus exactement `sql` (« a changé depuis le rapport »). C’est la seule route du rapport qui écrit ; l’interface ne l’appelle qu’après confirmation explicite.
+
+Chaque élément de `constats` contient `type` (`doublon`, `prefixe`, `cle` ou `statistiques`), `table`, `index`, `autre` (index conservé, ou `null`), `unique`, `partiel`, `automatique`, `colonnes` et `colonnesAutre` (libellés entre parenthèses), `where`, `sql` (SQL stocké, `null` pour un index automatique), `explication`, `suppression` (`DROP INDEX "main"."…";`, `null` pour un index automatique) et `conseil` (`ANALYZE "main"."…";` pour un index sans statistiques). `analyse` indique si `sqlite_stat1` existe.

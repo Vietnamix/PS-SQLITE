@@ -1,0 +1,37 @@
+.corps-index { margin:var(--e-4); padding:var(--e-5); align-self:flex-start; width:min(980px, calc(100% - 2 * var(--e-4)));
+  display:grid; gap:var(--e-4); overflow:auto; }
+.ix-entete { display:grid; gap:var(--e-2); padding-bottom:var(--e-3); border-bottom:1px solid var(--bord); }
+.ix-entete h2 { margin:0; font-size:var(--t-16); overflow-wrap:anywhere; }
+.ix-entete p { margin:0; overflow-wrap:anywhere; }
+.ix-ligne { display:flex; flex-wrap:wrap; align-items:flex-end; gap:var(--e-3) var(--e-5); }
+.ix-nom { flex:1 1 360px; }
+.ix-nom .saisie-groupe > .saisie { flex:1; min-width:0; }
+.ix-unique { padding-bottom:var(--e-2); }
+.ix-section, .ix-apercu { display:grid; gap:var(--e-2); }
+.ix-section-titre { display:flex; align-items:baseline; flex-wrap:wrap; gap:var(--e-1) var(--e-3); }
+.ix-section-titre .btn { margin-left:auto; }
+.ix-termes th.num, .ix-termes td.num { width:32px; text-align:right; color:var(--texte-3); }
+.ix-termes .ix-poignee { width:22px; text-align:center; color:var(--texte-3); }
+.ix-termes .ix-poignee span[draggable="true"] { cursor:grab; display:inline-flex; }
+.ix-termes .ix-source { display:flex; gap:var(--e-1); align-items:center; min-width:280px; }
+.ix-termes .ix-source .liste { flex:0 1 220px; }
+.ix-termes .ix-source .saisie { flex:1 1 220px; min-width:120px; }
+.ix-termes .ix-actions { width:96px; white-space:nowrap; text-align:right; }
+.ix-termes tr.ix-cible td { box-shadow:inset 0 2px 0 var(--accent); }
+.ix-where { resize:vertical; min-height:44px; }
+.ix-sql { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.ix-validation .bandeau { margin:0; }
+.ix-position { margin-top:var(--e-1); font-size:var(--t-12); }
+.ix-actions-doc { display:flex; align-items:center; flex-wrap:wrap; gap:var(--e-2); }
+.ix-groupe { display:grid; gap:var(--e-2); }
+.ix-groupe h3 { margin:0; font-size:var(--t-13); }
+.ix-groupe > p { margin:0; }
+.ix-constats { list-style:none; margin:0; padding:0; display:grid; gap:var(--e-2); }
+.ix-constat { border:1px solid var(--bord); border-radius:var(--r-2); padding:var(--e-3); display:grid; gap:var(--e-2); }
+.ix-constat-titre { display:flex; align-items:center; flex-wrap:wrap; gap:var(--e-1) var(--e-2); overflow-wrap:anywhere; }
+.ix-explication { margin:0; }
+.ix-proposition { display:grid; gap:var(--e-1); }
+.ix-proposition pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.ix-boutons { display:flex; gap:var(--e-2); }
+.ix-limites summary { cursor:pointer; color:var(--texte-2); }
+.ix-limites ul { margin:var(--e-2) 0 0; padding-left:1.2em; display:grid; gap:var(--e-1); }
