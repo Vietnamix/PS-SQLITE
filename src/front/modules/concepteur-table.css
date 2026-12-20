@@ -1,0 +1,34 @@
+.ct-document {
+  margin:var(--e-4); padding:var(--e-4); min-width:0; width:calc(100% - 2 * var(--e-4));
+  overflow:auto; display:flex; flex-direction:column; gap:var(--e-3);
+}
+.ct-document > * { flex:none; }
+.ct-document h2, .ct-document h3 { font-size:var(--t-16); margin:0; overflow-wrap:anywhere; }
+.ct-document header { border-bottom:1px solid var(--bord); padding-bottom:var(--e-3); justify-content:space-between; }
+.ct-ligne { display:flex; flex-wrap:wrap; align-items:center; gap:var(--e-2) var(--e-3); }
+.ct-duo { display:inline-flex; align-items:center; }
+.ct-document .btn[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+.ct-document .bandeau { margin:0; overflow-wrap:anywhere; }
+.ct-document .liste { width:auto; }
+.ct-grille, .ct-panneau { min-width:0; margin:0; display:grid; gap:var(--e-3); }
+.ct-grille { padding:0; border:0; grid-template-columns:minmax(0,1fr); }
+.ct-grille:disabled { opacity:.65; }
+.ct-nom { flex:1 1 200px; }
+.ct-defilement { overflow:auto; max-height:46vh; border:1px solid var(--bord); border-radius:var(--r-2); }
+.ct-defilement table { table-layout:auto; }
+.ct-defilement th, .ct-defilement td { white-space:nowrap; }
+.ct-defilement th { position:sticky; top:0; z-index:1; }
+.ct-defilement td .saisie { width:125px; }
+.ct-defilement td:nth-child(2) .saisie { width:160px; }
+.ct-defilement .case { justify-content:center; display:inline-flex; }
+.ct-defilement td .liste { min-width:105px; max-width:180px; }
+.ct-poignee { cursor:grab; color:var(--texte-2); }
+.ct-contrainte { border-left:2px solid var(--bord); padding-left:var(--e-3); }
+.ct-ligne > .saisie { flex:1 1 180px; max-width:420px; }
+.ct-code { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:38vh; overflow:auto; }
+.ct-editeur { height:clamp(200px,36vh,540px); display:flex; flex-direction:column; }
+.ct-dialogue { color:inherit; width:min(780px,90vw); padding:var(--e-4); max-height:80vh; overflow:auto; }
+.ct-dialogue:not([open]) { display:none; }
+.ct-dialogue[open] { display:grid; gap:var(--e-3); }
+.ct-dialogue::backdrop { background:rgba(0,0,0,.4); }
+.ct-panneau { border:1px solid var(--bord); border-radius:var(--r-2); padding:var(--e-3); }

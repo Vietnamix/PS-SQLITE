@@ -89,6 +89,7 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/modules/reconstruction/plan` | `{id, schema?, table, nouveauNom?, corps, colonnes, travail?}` | [Reconstruction de table](#reconstruction-de-table) en douze étapes, objets à recréer, avertissements et possibilité de copie |
 | `POST /api/modules/reconstruction/executer` | Même définition avec `confirme:true` et éventuellement `sansCopie:true` | `{ok, duree, dureeMs, dureeCopie, copie, verificationCles}`, avec les détails de l’erreur en cas d’échec du moteur |
 | `POST /api/modules/reconstruction/interrompre` | `{travail}` | `{interrompu}` pour le travail en attente ou en cours |
+| `POST /api/modules/concepteur-table/…` | `charger`, `valider`, `appliquer` | Création et modification de table, voir [Concepteur de table](#concepteur-de-table) |
 | `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités
@@ -465,3 +466,33 @@ Une définition d’index est un objet `{table, nom, unique?, where?, termes[]}`
 `supprimer` refuse la lecture seule (403), une transaction ouverte, un index automatique et un index dont le SQL stocké n’est plus exactement `sql` (« a changé depuis le rapport »). C’est la seule route du rapport qui écrit ; l’interface ne l’appelle qu’après confirmation explicite.
 
 Chaque élément de `constats` contient `type` (`doublon`, `prefixe`, `cle` ou `statistiques`), `table`, `index`, `autre` (index conservé, ou `null`), `unique`, `partiel`, `automatique`, `colonnes` et `colonnesAutre` (libellés entre parenthèses), `where`, `sql` (SQL stocké, `null` pour un index automatique), `explication`, `suppression` (`DROP INDEX "main"."…";`, `null` pour un index automatique) et `conseil` (`ANALYZE "main"."…";` pour un index sans statistiques). `analyse` indique si `sqlite_stat1` existe.
+
+## Concepteur de table
+
+Ces trois POST JSON passent par le thread de la session de base `id`. Leur préfixe est `/api/modules/concepteur-table/`. `schema` vaut `main` par défaut. `table` est le nom exact de la table d’origine, absent ou nul pour une création. Le guide [Concepteur de table](CONCEPTEUR-TABLE.md) décrit les limites de lecture et les choix entre ALTER et reconstruction.
+
+| Route | Corps en plus de `id`, `schema?`, `table?` | Réponse HTTP 200 |
+| --- | --- | --- |
+| `charger` | Aucun champ supplémentaire | `{schema, version, foreignKeys, schemas[], collations[], tables[], definition?, ancienSql?, refus?, script?}` |
+| `valider` | `{sql, ancienSql?, sources?}` | `{schema, version, foreignKeys, definition, sql, instructions[], supprimees?, motif?, reconstruction?}` |
+| `appliquer` | Corps de validation et `confirme:true` | Même résultat avec `ok:true` et, pour une création, `verificationCles:[]` après COMMIT |
+
+La version est le numéro entier effectif de SQLite, simulation comprise. `foreignKeys` indique si la connexion applique les clés étrangères. Pour une table non représentable, `charger` renvoie `refus` et `script` à la place du modèle modifiable. Les tables internes, virtuelles, auxiliaires ou absentes sont refusées.
+
+`definition` contient `nom`, `strict`, `sansRowid`, `colonnes[{nom,type,source,clauses[]}]` et `contraintes[]`. Les clauses de colonne et les contraintes de table gardent leur ordre. Elles portent `genre`, `nom`, `valeur`, `auto`, `colonnes[]`, `parente`, `vers[]`, `suppression`, `maj` et `differee`. Un nom de contrainte absent vaut la chaîne vide. Une liste `vers` vide désigne la clé primaire implicite. `VIRTUAL` et `STORED` ont pour valeur l’expression de calcul.
+
+La grille et l’éditeur envoient le même champ `sql`, un seul CREATE TABLE décrivant la cible complète. Voici une validation de création.
+
+```json
+{"id":"SESSION","schema":"main","sql":"CREATE TABLE clients (id INTEGER PRIMARY KEY, nom TEXT NOT NULL)"}
+```
+
+En modification, restituer exactement le texte `ancienSql` reçu à l’ouverture. Fournir dans `sources` un nom d’origine ou `null` par colonne cible, dans l’ordre du CREATE, colonnes générées comprises. Sans ce tableau, seules les colonnes de même nom sont associées, avec la comparaison ASCII de SQLite. Un nom nouveau sans source désigne un ajout. Vérifier `supprimees` avant confirmation. Exemple de renommage de colonne et d’ajout.
+
+```json
+{"id":"SESSION","schema":"main","table":"clients","ancienSql":"CREATE TABLE clients(id INTEGER, nom TEXT)","sql":"CREATE TABLE clients(id INTEGER, libelle TEXT, actif INT DEFAULT 1)","sources":["id","nom",null]}
+```
+
+La validation prépare le CREATE sans l’exécuter. `instructions` contient le CREATE qualifié ou les ALTER proposés, dans l’ordre. Une liste vide sans `motif` indique une absence de changement. Avec `motif`, `reconstruction` contient `{schema,table,nouveauNom,corps,colonnes:[{cible,source}]}` pour le module de reconstruction. Les colonnes générées sont alors exclues. L’interface ajoute `id` pour le POST `/api/reconstruction/plan`, puis `confirme:true` pour `/api/reconstruction/executer`. Elle ajoute `sansCopie:true` uniquement après accord distinct si la copie est impossible. Ces deux routes relèvent du module de reconstruction.
+
+`appliquer` relit l’original, prépare et recalcule les opérations sous `BEGIN IMMEDIATE`. Les instructions proposées par le client ne sont jamais acceptées comme un lot d’ALTER. Une erreur provoque un retour arrière complet. Une session absente donne 404. L’écriture en lecture seule donne 403. Une transaction ouverte, une définition ou une source invalide, une erreur SQLite, un original modifié, l’absence de confirmation ou une reconstruction envoyée à `appliquer` donnent 400 avec le format commun des erreurs.

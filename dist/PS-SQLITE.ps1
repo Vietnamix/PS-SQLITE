@@ -2516,6 +2516,568 @@ namespace PsSqlite {
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+public sealed partial class Session {
+    public string ConcevoirTable(string operation, string schema, string table, string ancienSql,
+                                 string sql, string[] sources, bool confirme) {
+        return Planifier(c => new ConcepteurTable(c, schema).Traiter(operation, table, ancienSql,
+            sql, sources, confirme)).GetAwaiter().GetResult();
+    }
+}
+
+// Le SQL est commun aux deux modes. Seul un CREATE TABLE entièrement lu et préparé
+// peut fournir le corps transmis à la reconstruction ou les fragments d'un ALTER.
+internal sealed class ConcepteurTable {
+    readonly Connexion baseSql;
+    readonly string schema, prefixe;
+    readonly List<string> schemas;
+    readonly bool clesActives;
+    static string Id(string nom) { return ConcepteurIndex.Id(nom); }
+    static bool Egal(string a, string b) { return ConcepteurIndex.MemeNom(a, b); }
+    static ArgumentException Refus(string message) { return new ArgumentException(message); }
+    static string NomValide(string nom) {
+        if (String.IsNullOrWhiteSpace(nom) || nom.Contains("\0")) throw Refus("Nom vide ou invalide.");
+        return nom;
+    }
+    static void NomTable(string nom) {
+        if (NomValide(nom).StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase))
+            throw Refus("Le préfixe sqlite_ est réservé aux tables internes.");
+    }
+
+    sealed class Clause {
+        internal string Genre, Nom = "", Valeur = "", Parente = "", Suppression = "NO ACTION", Maj = "NO ACTION";
+        internal bool Auto, Differee;
+        internal List<string> Colonnes = new List<string>(), Vers = new List<string>();
+        internal Hashtable Donnees() {
+            return new Hashtable {{"genre",Genre},{"nom",Nom},{"valeur",Valeur},{"auto",Auto},
+                {"colonnes",Colonnes},{"parente",Parente},{"vers",Vers},{"suppression",Suppression},
+                {"maj",Maj},{"differee",Differee}};
+        }
+    }
+
+    sealed class Colonne {
+        internal string Nom, Type, Sql, Source;
+        internal List<Clause> Clauses = new List<Clause>();
+        internal bool A(string genre) { return Clauses.Any(x => x.Genre == genre); }
+        internal bool Generee { get { return A("VIRTUAL") || A("STORED"); } }
+        internal Hashtable Donnees() {
+            return new Hashtable {{"nom",Nom},{"type",Type},{"source",Source},
+                {"clauses",Clauses.Select(x => x.Donnees())}};
+        }
+    }
+
+    sealed class Definition {
+        internal string Nom, Corps;
+        internal bool Strict, SansRowid;
+        internal List<Colonne> Colonnes = new List<Colonne>();
+        internal List<Clause> Contraintes = new List<Clause>();
+        internal IEnumerable<Clause> Toutes {
+            get { return Colonnes.SelectMany(x => x.Clauses).Concat(Contraintes); }
+        }
+        internal Hashtable Donnees() {
+            return new Hashtable {{"nom",Nom},{"strict",Strict},{"sansRowid",SansRowid},
+                {"colonnes",Colonnes.Select(x => x.Donnees())},{"contraintes",Contraintes.Select(x => x.Donnees())}};
+        }
+        internal void Controler() {
+            if (Colonnes.Count == 0) throw Refus("Ajoutez au moins une colonne.");
+            var cles = Toutes.Where(x => x.Genre == "PRIMARY KEY").ToList();
+            if (cles.Count > 1) throw Refus("Une seule clé primaire est permise. Regroupez ses colonnes.");
+            if (SansRowid && cles.Count == 0) throw Refus("WITHOUT ROWID exige une clé primaire.");
+            if (Strict && N.Version < 3037000) throw Refus("STRICT exige SQLite 3.37 ou plus.");
+            foreach (var x in Colonnes) {
+                if (x.Generee && N.Version < 3031000) throw Refus("Les colonnes générées exigent SQLite 3.31 ou plus.");
+                if (Strict && !new[]{"INT","INTEGER","REAL","TEXT","BLOB","ANY"}.Any(t => Egal(t,x.Type)))
+                    throw Refus("Type STRICT invalide pour « " + x.Nom + " ». Choisissez INT, INTEGER, REAL, TEXT, BLOB ou ANY.");
+                if (x.Clauses.Any(a => a.Auto) && (!Egal(x.Type,"INTEGER") || SansRowid || !x.A("PRIMARY KEY")))
+                    throw Refus("AUTOINCREMENT exige INTEGER PRIMARY KEY et interdit WITHOUT ROWID.");
+                if (x.Generee && (x.A("DEFAULT") || x.A("PRIMARY KEY")))
+                    throw Refus("La colonne générée « " + x.Nom + " » ne peut avoir ni DEFAULT ni clé primaire.");
+            }
+            foreach (var a in Toutes) {
+                foreach (string n in a.Colonnes)
+                    if (!Colonnes.Any(x => Egal(x.Nom,n))) throw Refus("Colonne de contrainte inconnue « " + n + " ».");
+                if (a.Genre == "FOREIGN KEY" && a.Vers.Count != 0 && a.Vers.Count != a.Colonnes.Count)
+                    throw Refus("La relation exige autant de colonnes parentes que de colonnes locales.");
+            }
+        }
+    }
+
+    // Les expressions restent des tranches du texte original, y compris les littéraux
+    // contenant des virgules ou parenthèses. Ne jamais ignorer une clause inconnue.
+    sealed class Lecteur {
+        readonly string sql;
+        readonly List<ConcepteurIndex.Jeton> jetons;
+        int i;
+        internal Lecteur(string texte) {
+            if (String.IsNullOrWhiteSpace(texte) || texte.Contains("\0")) throw Refus("CREATE TABLE attendu.");
+            sql = texte;
+            jetons = ConcepteurIndex.Jetons(sql).Where(j => j.Type != 'b').ToList();
+            if (jetons.Any(j => j.Type == 'e')) throw Refus("Citation ou commentaire non fermé.");
+            if (jetons.Any(j => j.Type == 'c')) throw Refus("Les commentaires ne sont pas représentables dans la grille.");
+            if (jetons.Any(j => (j.Type == 's' || j.Type == 'i') && sql.IndexOf('\r',j.Debut,j.Fin-j.Debut) >= 0))
+                throw Refus("Retour chariot dans une citation que l’éditeur SQL normaliserait.");
+        }
+        string Ici { get { return i == jetons.Count ? "" : Tranche(i,i+1); } }
+        string Tranche(int a, int b) {
+            return a == b ? "" : sql.Substring(jetons[a].Debut, jetons[b-1].Fin - jetons[a].Debut);
+        }
+        bool Prendre(string mot) {
+            if (!Egal(Ici,mot)) return false;
+            i++;
+            return true;
+        }
+        ArgumentException Inconnu() {
+            return Refus("Construction non prise en charge près de « " + (Ici == "" ? "fin du texte" : Ici) + " ».");
+        }
+        void Exiger(string mot) {
+            if (!Prendre(mot)) throw Refus("« " + mot + " » attendu près de « " + Ici + " ».");
+        }
+        string Nom() {
+            if (i == jetons.Count || jetons[i].Type == 'p') throw Inconnu();
+            string n = ConcepteurIndex.SansCitation(Ici);
+            i++;
+            return NomValide(n);
+        }
+        List<string> Liste() {
+            Exiger("(");
+            var noms = new List<string>();
+            do { noms.Add(Nom()); } while (Prendre(","));
+            Exiger(")");
+            return noms;
+        }
+        string Expression() {
+            Exiger("(");
+            int debut = i, niveau = 1;
+            while (i < jetons.Count) {
+                if (Ici == ";") throw Inconnu();
+                if (Prendre("(")) niveau++;
+                else if (Prendre(")")) {
+                    if (--niveau == 0) {
+                        if (i-1 == debut) throw Refus("Expression vide.");
+                        return Tranche(debut,i-1);
+                    }
+                } else i++;
+            }
+            throw Refus("Expression sans parenthèse fermante.");
+        }
+        static readonly string[] Debuts = {"PRIMARY","UNIQUE","NOT","NULL","DEFAULT","CHECK","COLLATE",
+            "REFERENCES","CONSTRAINT","GENERATED","AS","FOREIGN","ON","AUTOINCREMENT","DEFERRABLE"};
+        bool Fin() { return i == jetons.Count || Ici == "," || Ici == ")"; }
+        string Fragment() {
+            int debut = i;
+            while (!Fin() && !Debuts.Any(m => Egal(m,Ici))) {
+                if (Ici == "(") Expression();
+                else if (Ici == ";") throw Inconnu();
+                else i++;
+            }
+            return Tranche(debut,i);
+        }
+        string Action() {
+            if (Prendre("CASCADE")) return "CASCADE";
+            if (Prendre("RESTRICT")) return "RESTRICT";
+            if (Prendre("NO")) { Exiger("ACTION"); return "NO ACTION"; }
+            Exiger("SET");
+            if (Prendre("NULL")) return "SET NULL";
+            Exiger("DEFAULT");
+            return "SET DEFAULT";
+        }
+        void Relation(Clause a) {
+            a.Parente = Nom();
+            if (Ici == "(") a.Vers = Liste();
+            bool suppression = false, maj = false;
+            while (Prendre("ON")) {
+                if (!suppression && Prendre("DELETE")) { suppression = true; a.Suppression = Action(); }
+                else if (!maj && Prendre("UPDATE")) { maj = true; a.Maj = Action(); }
+                else throw Inconnu();
+            }
+            if (Prendre("DEFERRABLE")) {
+                Exiger("INITIALLY");
+                Exiger("DEFERRED");
+                a.Differee = true;
+            }
+        }
+        Clause Contrainte(Colonne x) {
+            var a = new Clause();
+            if (Prendre("CONSTRAINT")) a.Nom = Nom();
+            if (Prendre("PRIMARY")) { Exiger("KEY"); a.Genre = "PRIMARY KEY"; }
+            else if (Prendre("UNIQUE")) a.Genre = "UNIQUE";
+            else if (Prendre("CHECK")) { a.Genre = "CHECK"; a.Valeur = Expression(); return a; }
+            else if (x == null && Prendre("FOREIGN")) { Exiger("KEY"); a.Genre = "FOREIGN KEY"; }
+            else if (x == null) throw Inconnu();
+            else if (Prendre("REFERENCES")) a.Genre = "FOREIGN KEY";
+            else if (Prendre("NOT")) { Exiger("NULL"); a.Genre = "NOT NULL"; return a; }
+            else if (Prendre("COLLATE")) { a.Genre = "COLLATE"; a.Valeur = Nom(); return a; }
+            else if (Prendre("DEFAULT")) {
+                a.Genre = "DEFAULT";
+                if (Prendre("NULL")) a.Valeur = Tranche(i-1,i);
+                else a.Valeur = Fragment();
+                if (a.Valeur == "") throw Refus("Valeur DEFAULT attendue.");
+                return a;
+            } else if (Egal(Ici,"GENERATED") || Egal(Ici,"AS")) {
+                if (Prendre("GENERATED")) Exiger("ALWAYS");
+                Exiger("AS");
+                a.Valeur = Expression();
+                if (Prendre("STORED")) a.Genre = "STORED";
+                else { Prendre("VIRTUAL"); a.Genre = "VIRTUAL"; }
+                return a;
+            } else throw Inconnu();
+            if (x == null) a.Colonnes = Liste();
+            else a.Colonnes.Add(x.Nom);
+            if (a.Genre == "FOREIGN KEY") {
+                if (x == null) Exiger("REFERENCES");
+                Relation(a);
+            } else if (x != null && a.Genre == "PRIMARY KEY") a.Auto = Prendre("AUTOINCREMENT");
+            return a;
+        }
+        internal Definition Lire(string schema) {
+            var d = new Definition();
+            Exiger("CREATE");
+            if ((Prendre("TEMP") || Prendre("TEMPORARY")) && !Egal(schema,"temp"))
+                throw Refus("Choisissez le schéma temp pour une table temporaire.");
+            Exiger("TABLE");
+            d.Nom = Nom();
+            if (Prendre(".")) {
+                if (!Egal(d.Nom,schema)) throw Refus("Le schéma SQL doit correspondre au schéma sélectionné.");
+                d.Nom = Nom();
+            }
+            NomTable(d.Nom);
+            int corps = i;
+            Exiger("(");
+            do {
+                if (new[]{"CONSTRAINT","PRIMARY","FOREIGN","CHECK","UNIQUE"}.Any(m => Egal(m,Ici))) {
+                    d.Contraintes.Add(Contrainte(null));
+                    continue;
+                }
+                if (d.Contraintes.Count > 0) throw Inconnu();
+                int debut = i;
+                var x = new Colonne {Nom = Nom(), Type = Fragment()};
+                if (d.Colonnes.Any(y => Egal(y.Nom,x.Nom))) throw Refus("Nom de colonne en double « " + x.Nom + " ».");
+                while (!Fin()) {
+                    Clause a = Contrainte(x);
+                    if (a.Genre != "FOREIGN KEY" && a.Genre != "CHECK" && x.A(a.Genre))
+                        throw Refus("Clause répétée « " + a.Genre + " » sur « " + x.Nom + " ».");
+                    x.Clauses.Add(a);
+                }
+                x.Sql = Tranche(debut,i);
+                d.Colonnes.Add(x);
+            } while (Prendre(","));
+            Exiger(")");
+            if (Ici != ";" && Ici != "") {
+                do {
+                    if (!d.Strict && Prendre("STRICT")) d.Strict = true;
+                    else if (!d.SansRowid && Prendre("WITHOUT")) { Exiger("ROWID"); d.SansRowid = true; }
+                    else throw Inconnu();
+                } while (Prendre(","));
+            }
+            d.Corps = Tranche(corps,i);
+            Prendre(";");
+            if (i != jetons.Count) throw Refus("Une seule instruction CREATE TABLE est attendue.");
+            d.Controler();
+            return d;
+        }
+    }
+
+    internal ConcepteurTable(Connexion c, string demande) {
+        baseSql = c;
+        schemas = c.Lire("PRAGMA database_list").Select(r => (string)r[1]).ToList();
+        if (!schemas.Contains("temp")) schemas.Insert(1,"temp");
+        schema = schemas.Find(s => Egal(s,demande));
+        if (schema == null) throw Refus("Schéma absent de cette connexion.");
+        prefixe = Id(schema) + ".";
+        clesActives = c.Lire("PRAGMA foreign_keys").Any(r => (long)r[0] == 1);
+    }
+    List<object[]> Pragma(string nom, string objet) {
+        return baseSql.Lire("PRAGMA " + prefixe + nom + "(" + Id(objet) + ")");
+    }
+    List<object[]> Catalogue() {
+        return baseSql.Lire("SELECT name,sql,type,tbl_name FROM " + prefixe +
+            "sqlite_master WHERE sql IS NOT NULL ORDER BY name COLLATE NOCASE");
+    }
+    static bool Virtuelle(object[] r) {
+        return (string)r[2] == "table" && Regex.IsMatch((string)r[1],@"^\s*CREATE\s+VIRTUAL\s+TABLE\b",RegexOptions.IgnoreCase);
+    }
+    static bool Memes(IEnumerable<string> a, IEnumerable<string> b) {
+        return a.Count() == b.Count() && a.Zip(b,Egal).All(v => v);
+    }
+
+    void Recouper(Definition d) {
+        // Le socle sait lire les colonnes masquées de main. Dans les autres schémas,
+        // le repli ne renvoie que les colonnes ordinaires, le CREATE conserve les autres.
+        var infos = schema == "main" ? baseSql.InfosColonnes(Id(d.Nom)) : Pragma("table_info",d.Nom);
+        bool complet = schema == "main" && N.Version >= 3026000;
+        var liste = d.Colonnes.Where(x => complet || !x.Generee).ToList();
+        var pk = d.Toutes.FirstOrDefault(a => a.Genre == "PRIMARY KEY");
+        if (liste.Count != infos.Count) throw Refus("Nombre de colonnes incohérent.");
+        for (int i = 0; i < liste.Count; i++) {
+            Colonne x = liste[i];
+            object[] r = infos[i];
+            int rang = pk == null ? 0 : pk.Colonnes.FindIndex(n => Egal(n,x.Nom))+1;
+            if (x.Nom != (string)r[1] || rang != (long)r[5] ||
+                (complet && (long)r[6] != (x.A("STORED") ? 3 : x.Generee ? 2 : 0)) ||
+                (x.A("NOT NULL") && (long)r[3] == 0) || x.A("DEFAULT") != (r[4] != null))
+                throw Refus("Métadonnées incohérentes pour « " + x.Nom + " ».");
+        }
+        var uniques = d.Toutes.Where(a => a.Genre == "UNIQUE").ToList();
+        foreach (var r in Pragma("index_list",d.Nom)) {
+            if ((string)r[3] != "u") continue;
+            var cles = Pragma("index_xinfo",(string)r[1]).Where(z => (long)z[5] == 1).ToList();
+            var noms = cles.Select(z => (string)z[2]).ToList();
+            if (!uniques.Any(a => Memes(a.Colonnes,noms)) || cles.Any(z => (long)z[3] != 0))
+                throw Refus("Index UNIQUE non représentable « " + r[1] + " ».");
+            uniques.RemoveAll(a => Memes(a.Colonnes,noms));
+        }
+        // SQLite peut fusionner un UNIQUE avec la clé primaire.
+        if (uniques.Any(a => pk == null || !Memes(pk.Colonnes,a.Colonnes))) throw Refus("Contrainte UNIQUE incohérente.");
+        var relations = d.Toutes.Where(a => a.Genre == "FOREIGN KEY").ToList();
+        foreach (var groupe in Pragma("foreign_key_list",d.Nom).GroupBy(r => r[0])) {
+            var lignes = groupe.OrderBy(r => (long)r[1]).ToList();
+            var r0 = lignes[0];
+            var cle = relations.Find(a => Egal(a.Parente,(string)r0[2]) && a.Maj == (string)r0[5] &&
+                a.Suppression == (string)r0[6] && Memes(a.Colonnes,lignes.Select(r => (string)r[3])) &&
+                Memes(a.Vers,lignes.Where(r => r[4] != null).Select(r => (string)r[4])));
+            if (cle == null) throw Refus("Clé étrangère incohérente vers « " + r0[2] + " ».");
+            relations.Remove(cle);
+        }
+        if (relations.Count > 0) throw Refus("Clé étrangère absente du catalogue.");
+    }
+
+    Definition Charger(string table, string attendu, Hashtable reponse) {
+        NomTable(table);
+        var objets = Catalogue();
+        var ligne = objets.Find(r => (string)r[2] == "table" && (string)r[0] == table);
+        if (ligne == null) throw Refus("Table « " + table + " » introuvable. Actualisez le schéma.");
+        if (Virtuelle(ligne) || (schema == "main" && (string)baseSql.InfoTable(table)[2] != "table") ||
+            (schema != "main" && objets.Any(r => Virtuelle(r) && table.StartsWith((string)r[0]+"_",StringComparison.OrdinalIgnoreCase))))
+            throw Refus("Table virtuelle ou auxiliaire « " + table + " » non modifiable.");
+        string sql = (string)ligne[1];
+        if (reponse == null && sql != attendu) throw Refus("La définition de « " + table + " » a changé. Rouvrez la table.");
+        try {
+            var d = new Lecteur(sql).Lire(schema);
+            if (d.Nom != table) throw Refus("Nom différent du catalogue.");
+            Recouper(d);
+            foreach (var x in d.Colonnes) x.Source = x.Nom;
+            if (reponse != null) {
+                reponse["definition"] = d.Donnees();
+                reponse["ancienSql"] = sql;
+            }
+            return d;
+        } catch (ArgumentException e) {
+            string raison = "Impossible de modifier « " + table + " ». " + e.Message + " Utilisez le script CREATE existant.";
+            if (reponse == null) throw Refus(raison);
+            reponse["refus"] = raison;
+            reponse["script"] = sql + ";";
+            return null;
+        }
+    }
+
+    static bool Cite(string sql, string nom) {
+        return ConcepteurIndex.Jetons(sql).Any(j => (j.Type == 'w' || j.Type == 'i' || j.Type == 's') &&
+            Egal(ConcepteurIndex.SansCitation(sql.Substring(j.Debut,j.Fin-j.Debut)),nom));
+    }
+    string ObstacleSuppression(Definition avant, Colonne x) {
+        if (N.Version < 3035000) return "DROP COLUMN exige SQLite 3.35 ou plus";
+        foreach (var a in avant.Toutes) {
+            if (a.Colonnes.Any(n => Egal(n,x.Nom))) return "colonne utilisée par " + a.Genre;
+            if ((a.Genre == "CHECK" || a.Genre == "STORED" || a.Genre == "VIRTUAL") && Cite(a.Valeur,x.Nom))
+                return "expression " + a.Genre + " dépendante";
+        }
+        foreach (var r in Catalogue()) {
+            string type = (string)r[2], nom = (string)r[0], sql = (string)r[1];
+            if (type == "table") {
+                if (!Virtuelle(r) && Cite(sql,avant.Nom) && Pragma("foreign_key_list",nom).Any(f =>
+                    Egal((string)f[2],avant.Nom) && Egal(f[4] as string,x.Nom))) return "clé étrangère de « " + nom + " »";
+            } else if ((Egal((string)r[3],avant.Nom) || Cite(sql,avant.Nom)) && Cite(sql,x.Nom))
+                return "dépendance de « " + nom + " »";
+        }
+        return null;
+    }
+    string ObstacleAjout(Colonne x) {
+        if (x.A("PRIMARY KEY") || x.A("UNIQUE")) return "ADD COLUMN interdit PRIMARY KEY et UNIQUE";
+        if (x.A("STORED")) return "ADD COLUMN interdit une colonne générée STORED";
+        var defaut = x.Clauses.Find(a => a.Genre == "DEFAULT");
+        bool nul = defaut == null || Egal(defaut.Valeur,"NULL");
+        if (!nul && (defaut.Valeur.StartsWith("(") ||
+            new[]{"CURRENT_DATE","CURRENT_TIME","CURRENT_TIMESTAMP"}.Any(n => Egal(n,defaut.Valeur))))
+            return "ADD COLUMN exige un DEFAULT constant sans parenthèses";
+        if (nul && x.A("NOT NULL")) return "ADD COLUMN avec NOT NULL exige un DEFAULT non nul";
+        if (!nul && x.A("FOREIGN KEY") && clesActives) return "REFERENCES exige un DEFAULT NULL quand foreign_keys est actif";
+        return null;
+    }
+
+    // Comparer les noms structurés après renommage. Les expressions libres ne sont
+    // jamais réécrites par substitution de texte.
+    static string Signature(IEnumerable<Clause> clauses, Definition avant, Definition apres) {
+        Func<string,string> cible = n => {
+            if (avant == null) return n;
+            var x = apres.Colonnes.Find(y => Egal(y.Source,n));
+            return x == null ? n : x.Nom;
+        };
+        return Json.Texte(clauses.Select(a => {
+            bool ici = avant != null && Egal(a.Parente,avant.Nom);
+            return new object[]{a.Genre,a.Nom,a.Auto,a.Valeur,a.Colonnes.Select(cible),
+                ici ? apres.Nom : a.Parente, ici ? a.Vers.Select(cible) : a.Vers, a.Suppression,a.Maj,a.Differee};
+        }));
+    }
+    static bool Change(IEnumerable<Clause> a, IEnumerable<Clause> b, Definition avant, Definition apres) {
+        return Signature(a,avant,apres) != Signature(b,null,apres);
+    }
+
+    string Plan(Definition avant, Definition apres, List<string> commandes) {
+        string alter = "ALTER TABLE " + prefixe + Id(avant.Nom) + " ";
+        if (avant.Strict != apres.Strict) return "Changement du mode STRICT.";
+        if (avant.SansRowid != apres.SansRowid) return "Changement de WITHOUT ROWID.";
+        var restants = avant.Colonnes.Where(x => apres.Colonnes.Any(y => y.Source == x.Nom)).ToList();
+        if (!restants.Any(x => !x.Generee)) return "La suppression retirerait la dernière colonne ordinaire.";
+        if (!restants.Select(x => x.Nom).SequenceEqual(apres.Colonnes.Take(restants.Count).Select(y => y.Source)))
+            return "Réorganisation des colonnes ou insertion avant la fin.";
+        foreach (var x in avant.Colonnes.Except(restants)) {
+            var motif = ObstacleSuppression(avant,x);
+            if (motif != null) return "Suppression de « " + x.Nom + " » impossible par ALTER, " + motif + ".";
+            commandes.Add(alter + "DROP COLUMN " + Id(x.Nom) + ";");
+        }
+        if (Change(avant.Contraintes,apres.Contraintes,avant,apres)) return "Modification des contraintes de table.";
+        for (int i = 0; i < restants.Count; i++) {
+            Colonne x = restants[i], y = apres.Colonnes[i];
+            if (x.Type != y.Type) return "Changement de type de « " + x.Nom + " ».";
+            if (Change(x.Clauses,y.Clauses,avant,apres)) return "Modification des contraintes ou de l’expression de « " + x.Nom + " ».";
+            if (x.Nom == y.Nom) continue;
+            if (N.Version < 3025000) return "Renommage de « " + x.Nom + " ». RENAME COLUMN exige SQLite 3.25 ou plus.";
+            if (restants.Skip(i+1).Any(z => Egal(z.Nom,y.Nom))) return "Renommages en conflit vers « " + y.Nom + " ».";
+            commandes.Add(alter + "RENAME COLUMN " + Id(x.Nom) + " TO " + Id(y.Nom) + ";");
+        }
+        foreach (var y in apres.Colonnes.Skip(restants.Count)) {
+            var motif = ObstacleAjout(y);
+            if (motif != null) return "Ajout de « " + y.Nom + " », " + motif + ".";
+            commandes.Add(alter + "ADD COLUMN " + y.Sql + ";");
+        }
+        if (avant.Nom != apres.Nom) {
+            if (Egal(avant.Nom,apres.Nom)) return "Renommage de la table limité à la casse.";
+            if (N.Version < 3026000) {
+                foreach (var r in Catalogue()) {
+                    if (!Cite((string)r[1],avant.Nom)) continue;
+                    string type = (string)r[2], nom = (string)r[0];
+                    if (N.Version < 3025000 && (type == "view" || type == "trigger"))
+                        return "Renommage de la table citée par « " + nom + " » avant SQLite 3.25.";
+                    if (!clesActives && type == "table" && !Virtuelle(r) &&
+                        Pragma("foreign_key_list",nom).Any(f => Egal((string)f[2],avant.Nom)))
+                        return "Renommage avec clé étrangère de « " + nom + " » et foreign_keys inactif avant SQLite 3.26.";
+                }
+            }
+            commandes.Add(alter + "RENAME TO " + Id(apres.Nom) + ";");
+        }
+        return null;
+    }
+
+    static void Associer(Definition avant, Definition apres, string[] sources) {
+        if (sources != null && sources.Length != apres.Colonnes.Count) throw Refus("Précisez une source par colonne.");
+        var utilisees = new HashSet<string>();
+        for (int i = 0; i < apres.Colonnes.Count; i++) {
+            var y = apres.Colonnes[i];
+            string nom = sources == null ? y.Nom : sources[i];
+            if (String.IsNullOrEmpty(nom)) continue;
+            var x = avant.Colonnes.Find(a => Egal(a.Nom,nom));
+            if (x == null) {
+                if (sources != null) throw Refus("Colonne source inconnue « " + nom + " ».");
+                continue;
+            }
+            if (!utilisees.Add(x.Nom)) throw Refus("Source en double « " + x.Nom + " ».");
+            y.Source = x.Nom;
+        }
+        // SQLite accepte parfois un nom entre guillemets doubles devenu introuvable
+        // comme littéral. Ne pas laisser un CHECK ou un calcul changer ainsi de sens.
+        foreach (var x in avant.Colonnes.Where(x => !apres.Colonnes.Any(y => Egal(x.Nom,y.Nom)))) {
+            foreach (var a in apres.Toutes.Where(a => a.Genre == "CHECK" || a.Genre == "VIRTUAL" || a.Genre == "STORED")) {
+                if (ConcepteurIndex.Jetons(a.Valeur).Any(j => j.Type == 'i' &&
+                    Egal(ConcepteurIndex.SansCitation(a.Valeur.Substring(j.Debut,j.Fin-j.Debut)),x.Nom)))
+                    throw Refus("Adaptez l’expression " + a.Genre + " qui cite encore « " + x.Nom + " ».");
+            }
+        }
+    }
+
+    internal string Traiter(string operation, string table, string ancienSql, string sql, string[] sources, bool confirme) {
+        var resultat = new Hashtable {{"foreignKeys",clesActives},{"version",N.Version},{"schema",schema}};
+        bool ecrire = operation == "appliquer";
+        if (ecrire && (baseSql.LectureSeule || !confirme)) throw Refus("Lecture seule ou confirmation manquante.");
+        if (baseSql.TransactionOuverte) throw Refus("Terminez la transaction de la base avant de concevoir une table.");
+        baseSql.Lire(ecrire ? "BEGIN IMMEDIATE" : "BEGIN");
+        try {
+            if (operation == "charger") {
+                resultat["schemas"] = schemas;
+                resultat["collations"] = baseSql.Lire("PRAGMA collation_list").Select(r => r[1]);
+                resultat["tables"] = Catalogue().Where(r => (string)r[2] == "table" && !Virtuelle(r) &&
+                    !((string)r[0]).StartsWith("sqlite_",StringComparison.OrdinalIgnoreCase)).Select(r => r[0]);
+                if (table != null) Charger(table,null,resultat);
+            } else {
+                Definition avant = table == null ? null : Charger(table,ancienSql,null);
+                var d = new Lecteur(sql).Lire(schema);
+                if (avant != null) Associer(avant,d,sources);
+                string creation = "CREATE TABLE " + prefixe + Id(d.Nom) + " " + d.Corps + ";";
+                string essai = avant != null && Egal(table,d.Nom)
+                    ? "CREATE TABLE " + prefixe + Id("essai_" + Guid.NewGuid().ToString("N")) + " " + d.Corps : creation;
+                // Préparer le texte saisi aussi, avant de remplacer son en-tête.
+                if (avant == null && !Egal(schema,"temp") && sql != creation) {
+                    using (baseSql.Preparer(sql)) { }
+                }
+                using (baseSql.Preparer(essai)) { }
+                var commandes = new List<string>();
+                string motif = null;
+                if (avant == null) commandes.Add(creation);
+                else {
+                    motif = Plan(avant,d,commandes);
+                    resultat["supprimees"] = avant.Colonnes.Where(x => !d.Colonnes.Any(y => y.Source == x.Nom && (!y.Generee || x.Generee)))
+                        .Select(x => x.Nom);
+                }
+                if (motif != null) {
+                    if (ecrire) throw Refus("Reconstruction nécessaire. " + motif);
+                    commandes.Clear();
+                    resultat["motif"] = motif;
+                    resultat["reconstruction"] = new Hashtable {
+                        {"schema",schema},{"table",table},{"nouveauNom",d.Nom == table ? null : d.Nom},{"corps",d.Corps},
+                        {"colonnes",d.Colonnes.Where(y => !y.Generee).Select(y =>
+                            new Hashtable {{"cible",y.Nom},{"source",y.Source}})}
+                    };
+                }
+                resultat["definition"] = d.Donnees();
+                resultat["sql"] = creation;
+                resultat["instructions"] = commandes;
+                if (ecrire) {
+                    if (commandes.Count == 0) throw Refus("Aucun changement à appliquer.");
+                    foreach (string commande in commandes)
+                        using (var instruction = baseSql.Preparer(commande)) { instruction.Avancer(); }
+                    if (avant == null) {
+                        var anomalies = Pragma("foreign_key_check",d.Nom);
+                        if (anomalies.Count > 0) throw Refus("Échec de la vérification des clés étrangères. Création annulée.");
+                        resultat["verificationCles"] = anomalies;
+                    }
+                    resultat["ok"] = true;
+                }
+            }
+            string json = Json.Texte(resultat);
+            baseSql.Lire("COMMIT");
+            return json;
+        } catch (ErreurSql e) {
+            baseSql.AnnulerTransaction();
+            if (e.Code == 9) throw;
+            string message = e.Message.Contains("already exists") ? "Ce nom existe déjà. " :
+                e.Message.Contains("no such column") ? "Colonne inconnue. Vérifiez les expressions CHECK et générées. " :
+                e.Message.Contains("CHECK constraint failed") ? "Des lignes existantes ne respectent pas la contrainte CHECK. " :
+                e.Message.Contains("foreign key mismatch") ? "Clé étrangère incompatible avec la table parente. " :
+                e.Message.Contains("syntax error") ? "Erreur de syntaxe SQL. " : "SQLite refuse la définition. ";
+            throw new ErreurSql(e.Code,message + e.Message,e.Position,e.CodeEtendu);
+        } catch {
+            baseSql.AnnulerTransaction();
+            throw;
+        }
+    }
+}
+}
+
+namespace PsSqlite {
+using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 
@@ -9147,6 +9709,7 @@ try {
 $modulesServeur = [ordered]@{}
 $modulesServeur["a-propos"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("UmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBHRVQgJy9hcGkvbW9kdWxlcy9hLXByb3BvcycgewogICAgU2VuZC1Qc1NxbGl0ZSAyMDAgKFtQc1NxbGl0ZS5BUHJvcG9zXTo6SW5mbygpKQp9Cg=="))
 $modulesServeur["brouillons"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("UmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBHRVQgJy9hcGkvbW9kdWxlcy9icm91aWxsb25zJyB7CiAgICBTZW5kLVBzU3FsaXRlIDIwMCAoW1BzU3FsaXRlLkJyb3VpbGxvbnNdOjpMaXN0ZXIoW3N0cmluZ10kci5RdWVyeVN0cmluZ1sncGFnZSddKSkKfQoKUmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBQT1NUICcvYXBpL21vZHVsZXMvYnJvdWlsbG9ucy9lY3JpcmUnIHsKICAgIGZvcmVhY2ggKCRjaGFtcCBpbiAncGFnZScsJ2NsZScsJ2Jhc2UnLCd0ZXh0ZScpIHsKICAgICAgICBpZiAoJGNvcnBzLiRjaGFtcCAtaXNub3QgW3N0cmluZ10pIHsgdGhyb3cgIkNoYcOubmUgYXR0ZW5kdWUgcG91ciAkY2hhbXAuIiB9CiAgICB9CiAgICBmb3JlYWNoICgkY2hhbXAgaW4gJ3RpdHJlJywnZmljaGllcicpIHsKICAgICAgICBpZiAoJG51bGwgLW5lICRjb3Jwcy4kY2hhbXAgLWFuZCAkY29ycHMuJGNoYW1wIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAiQ2hhw65uZSBhdHRlbmR1ZSBwb3VyICRjaGFtcC4iIH0KICAgIH0KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLmxlY3R1cmVTZXVsZSAtYW5kICRjb3Jwcy5sZWN0dXJlU2V1bGUgLWlzbm90IFtib29sXSkgeyB0aHJvdyAnQm9vbMOpZW4gYXR0ZW5kdSBwb3VyIGxlY3R1cmVTZXVsZS4nIH0KICAgIGlmICgkY29ycHMubnVtZXJvIC1pc25vdCBbaW50XSAtYW5kICRjb3Jwcy5udW1lcm8gLWlzbm90IFtsb25nXSkgeyB0aHJvdyAnTnVtw6lybyBkJydvcMOpcmF0aW9uIGVudGllciBhdHRlbmR1LicgfQogICAgJGJhc2UgPSBHZXQtUHNTcWxpdGVDaGVtaW4gJGNvcnBzLmJhc2UKICAgIFtQc1NxbGl0ZS5Ccm91aWxsb25zXTo6RWNyaXJlKCRjb3Jwcy5wYWdlLCRjb3Jwcy5jbGUsW2xvbmddJGNvcnBzLm51bWVybywkYmFzZSxbYm9vbF0kY29ycHMubGVjdHVyZVNldWxlLFtzdHJpbmddJGNvcnBzLnRpdHJlLFtzdHJpbmddJGNvcnBzLmZpY2hpZXIsJGNvcnBzLnRleHRlKQogICAgU2VuZC1Qc1NxbGl0ZSAyMDAgJ3t9Jwp9CgpSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgJy9hcGkvbW9kdWxlcy9icm91aWxsb25zL3N1cHByaW1lcicgewogICAgaWYgKCRjb3Jwcy5udW1lcm8gLWlzbm90IFtpbnRdIC1hbmQgJGNvcnBzLm51bWVybyAtaXNub3QgW2xvbmddKSB7IHRocm93ICdOdW3DqXJvIGQnJ29ww6lyYXRpb24gZW50aWVyIGF0dGVuZHUuJyB9CiAgICBbUHNTcWxpdGUuQnJvdWlsbG9uc106OlN1cHByaW1lcihbc3RyaW5nXSRjb3Jwcy5wYWdlLFtzdHJpbmddJGNvcnBzLmNsZSxbbG9uZ10kY29ycHMubnVtZXJvKQogICAgU2VuZC1Qc1NxbGl0ZSAyMDAgJ3t9Jwp9CgpSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgJy9hcGkvbW9kdWxlcy9icm91aWxsb25zL3ByZXNlbmNlJyB7CiAgICBbUHNTcWxpdGUuQnJvdWlsbG9uc106OlZ1KFtzdHJpbmddJGNvcnBzLnBhZ2UpCiAgICBTZW5kLVBzU3FsaXRlIDIwMCAne30nCn0KClJlZ2lzdGVyLVBzU3FsaXRlUm91dGUgUE9TVCAnL2FwaS9tb2R1bGVzL2Jyb3VpbGxvbnMvZGVwYXJ0JyB7CiAgICBbUHNTcWxpdGUuQnJvdWlsbG9uc106OlBhcnRpcihbc3RyaW5nXSRjb3Jwcy5wYWdlKQogICAgU2VuZC1Qc1NxbGl0ZSAyMDAgJ3t9Jwp9CgpSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgJy9hcGkvbW9kdWxlcy9icm91aWxsb25zL3JldGlyZXInIHsKICAgIFtQc1NxbGl0ZS5Ccm91aWxsb25zXTo6UmV0aXJlcihbc3RyaW5nXSRjb3Jwcy5pZCkKICAgIFNlbmQtUHNTcWxpdGUgMjAwICd7fScKfQo="))
+$modulesServeur["concepteur-table"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("Zm9yZWFjaCAoJG9wZXJhdGlvbiBpbiAnY2hhcmdlcicsJ3ZhbGlkZXInLCdhcHBsaXF1ZXInKSB7CiAgICAkY2hlbWluTW9kdWxlID0gIi9hcGkvbW9kdWxlcy9jb25jZXB0ZXVyLXRhYmxlLyRvcGVyYXRpb24iCiAgICBSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgJGNoZW1pbk1vZHVsZSB7CiAgICAgICAgJG9wID0gJHIuVXJsLkFic29sdXRlUGF0aC5TcGxpdCgnLycpWy0xXQogICAgICAgICRzZXNzaW9uVGFibGUgPSAkbnVsbAogICAgICAgIGlmICghJEV0YXQuU2Vzc2lvbnMuVHJ5R2V0VmFsdWUoW3N0cmluZ10kY29ycHMuaWQsW3JlZl0kc2Vzc2lvblRhYmxlKSkgewogICAgICAgICAgICBXcml0ZS1Qc1NxbGl0ZUVycmV1ciA0MDQgJ0Jhc2UgaW50cm91dmFibGUuJwogICAgICAgICAgICByZXR1cm4KICAgICAgICB9CiAgICAgICAgaWYgKCRvcCAtZXEgJ2FwcGxpcXVlcicpIHsKICAgICAgICAgICAgaWYgKCRzZXNzaW9uVGFibGUuTGVjdHVyZVNldWxlIC1vciAkRXRhdC5MZWN0dXJlU2V1bGUpIHsKICAgICAgICAgICAgICAgIFdyaXRlLVBzU3FsaXRlRXJyZXVyIDQwMyAnSW1wb3NzaWJsZSBkZSBtb2RpZmllciBsYSBiYXNlIGVuIGxlY3R1cmUgc2V1bGUuJwogICAgICAgICAgICAgICAgcmV0dXJuCiAgICAgICAgICAgIH0KICAgICAgICAgICAgaWYgKCRjb3Jwcy5jb25maXJtZSAtaXNub3QgW2Jvb2xdIC1vciAhJGNvcnBzLmNvbmZpcm1lKSB7IHRocm93ICdDb25maXJtYXRpb24gZXhwbGljaXRlIHJlcXVpc2UuJyB9CiAgICAgICAgfQogICAgICAgIGZvcmVhY2ggKCRjaGFtcCBpbiAnc2NoZW1hJywndGFibGUnLCdhbmNpZW5TcWwnLCdzcWwnKSB7CiAgICAgICAgICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLiRjaGFtcCAtYW5kICRjb3Jwcy4kY2hhbXAgLWlzbm90IFtzdHJpbmddKSB7IHRocm93ICJDaGHDrm5lIGF0dGVuZHVlIHBvdXIgJGNoYW1wLiIgfQogICAgICAgIH0KICAgICAgICAkc2NoZW1hVGFibGUgPSBpZiAoJG51bGwgLWVxICRjb3Jwcy5zY2hlbWEpIHsgJ21haW4nIH0gZWxzZSB7ICRjb3Jwcy5zY2hlbWEgfQogICAgICAgICR0YWJsZSA9IGlmICgkbnVsbCAtZXEgJGNvcnBzLnRhYmxlKSB7IFtOdWxsU3RyaW5nXTo6VmFsdWUgfSBlbHNlIHsgJGNvcnBzLnRhYmxlIH0KICAgICAgICAkc291cmNlcyA9ICRudWxsCiAgICAgICAgaWYgKCRudWxsIC1uZSAkY29ycHMuc291cmNlcykgewogICAgICAgICAgICBpZiAoJGNvcnBzLnNvdXJjZXMgLWlzbm90IFthcnJheV0pIHsgdGhyb3cgJ1RhYmxlYXUgZGVzIHNvdXJjZXMgYXR0ZW5kdS4nIH0KICAgICAgICAgICAgZm9yZWFjaCAoJG5vbSBpbiAkY29ycHMuc291cmNlcykgewogICAgICAgICAgICAgICAgaWYgKCRudWxsIC1uZSAkbm9tIC1hbmQgKCRub20gLWlzbm90IFtzdHJpbmddIC1vciAhJG5vbSkpIHsgdGhyb3cgJ1NvdXJjZSBpbnZhbGlkZS4nIH0KICAgICAgICAgICAgfQogICAgICAgICAgICAkc291cmNlcyA9IFtzdHJpbmdbXV0kY29ycHMuc291cmNlcwogICAgICAgIH0KICAgICAgICBTZW5kLVBzU3FsaXRlIDIwMCAkc2Vzc2lvblRhYmxlLkNvbmNldm9pclRhYmxlKCRvcCwkc2NoZW1hVGFibGUsJHRhYmxlLCRjb3Jwcy5hbmNpZW5TcWwsJGNvcnBzLnNxbCwkc291cmNlcywoJG9wIC1lcSAnYXBwbGlxdWVyJykpCiAgICB9Cn0K"))
 $modulesServeur["edition-donnees"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("UmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBQT1NUICcvYXBpL21vZHVsZXMvZWRpdGlvbi1kb25uZWVzJyB7CiAgICAkcyA9ICRudWxsCiAgICBpZiAoISRFdGF0LlNlc3Npb25zLlRyeUdldFZhbHVlKFtzdHJpbmddJGNvcnBzLmlkLFtyZWZdJHMpKSB7CiAgICAgICAgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDA0ICdTZXNzaW9uIGludHJvdXZhYmxlLicKICAgICAgICByZXR1cm4KICAgIH0KICAgIGlmICgkY29ycHMudGFibGUgLWlzbm90IFtzdHJpbmddIC1vciAkY29ycHMuYWN0aW9uIC1pc25vdCBbc3RyaW5nXSkgeyB0aHJvdyAnVGFibGUgZXQgb3DDqXJhdGlvbiBhdHRlbmR1ZXMuJyB9CiAgICBpZiAoJGNvcnBzLmFjdGlvbiAtY25vdGluICdsaXJlJywncmVjaGFyZ2VyJyAtYW5kICgkRXRhdC5MZWN0dXJlU2V1bGUgLW9yICRzLkxlY3R1cmVTZXVsZSkpIHsKICAgICAgICBXcml0ZS1Qc1NxbGl0ZUVycmV1ciA0MDMgJ0Jhc2Ugb3V2ZXJ0ZSBlbiBsZWN0dXJlIHNldWxlLicKICAgICAgICByZXR1cm4KICAgIH0KICAgICRwbGFmb25kID0gMjAwCiAgICBpZiAoJG51bGwgLW5lICRjb3Jwcy5wbGFmb25kKSB7CiAgICAgICAgaWYgKCRjb3Jwcy5wbGFmb25kIC1pc25vdCBbaW50XSAtYW5kICRjb3Jwcy5wbGFmb25kIC1pc25vdCBbbG9uZ10pIHsgdGhyb3cgJ1BsYWZvbmQgZW50aWVyIGF0dGVuZHUuJyB9CiAgICAgICAgJHBsYWZvbmQgPSBbaW50XSRjb3Jwcy5wbGFmb25kCiAgICB9CiAgICBpZiAoJGNvcnBzLmFjdGlvbiAtY25lICdsaXJlJyAtYW5kICRjb3Jwcy52ZXJzaW9uIC1pc25vdCBbbG9uZ10gLWFuZCAkY29ycHMudmVyc2lvbiAtaXNub3QgW2ludF0pIHsKICAgICAgICB0aHJvdyAnVmVyc2lvbiBkdSBzY2jDqW1hIGF0dGVuZHVlLicKICAgIH0KICAgIGZvcmVhY2ggKCRjaGFtcCBpbiAnb3JpZ2luZScsJ3NhaXNpZXMnKSB7CiAgICAgICAgaWYgKCRudWxsIC1lcSAkY29ycHMuJGNoYW1wKSB7IGNvbnRpbnVlIH0KICAgICAgICBpZiAoJGNvcnBzLiRjaGFtcCAtaXNub3QgW2FycmF5XSkgeyB0aHJvdyAnVGFibGVhdSBkZSBjZWxsdWxlcyBhdHRlbmR1LicgfQogICAgICAgIGZvcmVhY2ggKCR2YWxldXIgaW4gJGNvcnBzLiRjaGFtcCkgewogICAgICAgICAgICBpZiAoJHZhbGV1ciAtaXNub3QgW3N0cmluZ10pIHsgdGhyb3cgJ0NlbGx1bGUgaW52YWxpZGUuJyB9CiAgICAgICAgfQogICAgfQogICAgJGpzb24gPSAkcy5FZGl0ZXJEb25uZWVzKCRjb3Jwcy50YWJsZSwkY29ycHMuYWN0aW9uLCRwbGFmb25kLFtsb25nXSRjb3Jwcy52ZXJzaW9uLCRjb3Jwcy5vcmlnaW5lLCRjb3Jwcy5zYWlzaWVzKQogICAgU2VuZC1Qc1NxbGl0ZSAyMDAgJGpzb24KfQo="))
 $modulesServeur["historique"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("UmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBHRVQgJy9hcGkvbW9kdWxlcy9oaXN0b3JpcXVlJyB7CiAgICAkbm9tYnJlID0gMTAwMAogICAgJGRlbWFuZGUgPSAkci5RdWVyeVN0cmluZ1snbiddCiAgICBpZiAoJGRlbWFuZGUpIHsKICAgICAgICBpZiAoJGRlbWFuZGUgLW5vdG1hdGNoICdeXGR7MSw0fSQnKSB7IHRocm93ICJOb21icmUgZCdlbnRyw6llcyBpbnZhbGlkZS4iIH0KICAgICAgICAkbm9tYnJlID0gW2ludF0kZGVtYW5kZQogICAgfQogICAgU2VuZC1Qc1NxbGl0ZSAyMDAgKFtQc1NxbGl0ZS5IaXN0b3JpcXVlXTo6TGlzdGVyKCRub21icmUpKQp9CgpSZWdpc3Rlci1Qc1NxbGl0ZVJvdXRlIFBPU1QgJy9hcGkvbW9kdWxlcy9oaXN0b3JpcXVlL3ZpZGVyJyB7CiAgICBbUHNTcWxpdGUuSGlzdG9yaXF1ZV06OlZpZGVyKCkKICAgIFNlbmQtUHNTcWxpdGUgMjAwICd7fScKfQo="))
 $modulesServeur["import-csv"] = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("JHRyYWl0ZW1lbnQgPSB7CiAgICAkaWQgPSBpZiAoJG1ldGhvZGUgLWVxICdHRVQnKSB7ICRyLlF1ZXJ5U3RyaW5nWydpZCddIH0gZWxzZSB7ICRjb3Jwcy5pZCB9CiAgICAkcyA9ICRudWxsCiAgICBpZiAoISRpZCAtb3IgISRFdGF0LlNlc3Npb25zLlRyeUdldFZhbHVlKFtzdHJpbmddJGlkLFtyZWZdJHMpKSB7CiAgICAgICAgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDA0ICdTZXNzaW9uIGludHJvdXZhYmxlLicKICAgICAgICByZXR1cm4KICAgIH0KCiAgICAkb3BlcmF0aW9uID0gJHJvdXRlLlN1YnN0cmluZygnL2FwaS9tb2R1bGVzL2ltcG9ydC1jc3YvJy5MZW5ndGgpCiAgICBpZiAoJG9wZXJhdGlvbiAtaW4gJ3Byb2dyZXNzaW9uJywnYW5udWxlcicsJ3JlamV0cycpIHsKICAgICAgICAkbnVtZXJvID0gaWYgKCRtZXRob2RlIC1lcSAnR0VUJykgeyAkci5RdWVyeVN0cmluZ1sndHJhdmFpbCddIH0gZWxzZSB7ICRjb3Jwcy50cmF2YWlsIH0KICAgICAgICAkdHJhdmFpbCA9ICRzLlRyb3V2ZXJJbXBvcnRDc3YoW3N0cmluZ10kbnVtZXJvKQogICAgICAgIGlmICghJHRyYXZhaWwpIHsgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDA0ICdJbXBvcnQgaW50cm91dmFibGUuJzsgcmV0dXJuIH0KICAgICAgICBpZiAoJG9wZXJhdGlvbiAtZXEgJ2FubnVsZXInKSB7CiAgICAgICAgICAgIFNlbmQtUHNTcWxpdGUgMjAwIChbUHNTcWxpdGUuSnNvbl06OlRleHRlKEB7YW5udWxhdGlvbj0kdHJhdmFpbC5Bbm51bGVyKCl9KSkKICAgICAgICB9IGVsc2VpZiAoJG9wZXJhdGlvbiAtZXEgJ3Byb2dyZXNzaW9uJykgewogICAgICAgICAgICBTZW5kLVBzU3FsaXRlIDIwMCAoW1BzU3FsaXRlLkpzb25dOjpUZXh0ZSgkdHJhdmFpbC5CaWxhbigpKSkKICAgICAgICB9IGVsc2UgewogICAgICAgICAgICAkZmx1eCA9ICR0cmF2YWlsLk91dnJpclJlamV0cygpCiAgICAgICAgICAgIGlmICghJGZsdXgpIHsgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDA0ICdGaWNoaWVyIGRlIHJlamV0cyBpbmRpc3BvbmlibGUuJzsgcmV0dXJuIH0KICAgICAgICAgICAgdHJ5IHsKICAgICAgICAgICAgICAgICRyZXAuU3RhdHVzQ29kZSA9IDIwMAogICAgICAgICAgICAgICAgJHJlcC5Db250ZW50VHlwZSA9ICd0ZXh0L2NzdjsgY2hhcnNldD11dGYtOCcKICAgICAgICAgICAgICAgICRyZXAuSGVhZGVyc1snQ29udGVudC1EaXNwb3NpdGlvbiddID0gJ2F0dGFjaG1lbnQ7IGZpbGVuYW1lPSJyZWpldHMtaW1wb3J0LWNzdi5jc3YiJwogICAgICAgICAgICAgICAgJHJlcC5Db250ZW50TGVuZ3RoNjQgPSAkZmx1eC5MZW5ndGgKICAgICAgICAgICAgICAgICRmbHV4LkNvcHlUbygkcmVwLk91dHB1dFN0cmVhbSkKICAgICAgICAgICAgfSBmaW5hbGx5IHsgJGZsdXguRGlzcG9zZSgpIH0KICAgICAgICB9CiAgICAgICAgcmV0dXJuCiAgICB9CgogICAgaWYgKCRvcGVyYXRpb24gLWVxICd0YWJsZXMnKSB7IFNlbmQtUHNTcWxpdGUgMjAwICgkcy5EZXN0aW5hdGlvbnNDc3YoKSk7IHJldHVybiB9CiAgICBpZiAoJG9wZXJhdGlvbiAtZXEgJ2NvbG9ubmVzJykgeyBTZW5kLVBzU3FsaXRlIDIwMCAoJHMuQ29sb25uZXNEZXN0aW5hdGlvbkNzdigkci5RdWVyeVN0cmluZ1sndGFibGUnXSkpOyByZXR1cm4gfQogICAgaWYgKCRvcGVyYXRpb24gLWVxICdkZW1hcnJlcicgLWFuZCAoJEV0YXQuTGVjdHVyZVNldWxlIC1vciAkcy5MZWN0dXJlU2V1bGUpKSB7CiAgICAgICAgV3JpdGUtUHNTcWxpdGVFcnJldXIgNDAzICJM4oCZaW1wb3J0IGV4aWdlIHVuZSBiYXNlIG91dmVydGUgZW4gw6ljcml0dXJlLiIKICAgICAgICByZXR1cm4KICAgIH0KCiAgICAkY2hlbWluID0gaWYgKCRjb3Jwcy5jaGVtaW4pIHsgR2V0LVBzU3FsaXRlQ2hlbWluICRjb3Jwcy5jaGVtaW4gfQogICAgJG9wdGlvbnMgPSBAe30KICAgIGlmICgkbnVsbCAtbmUgJGNvcnBzLm9wdGlvbnMpIHsKICAgICAgICBpZiAoJGNvcnBzLm9wdGlvbnMgLWlzbm90IFtQU0N1c3RvbU9iamVjdF0pIHsgdGhyb3cgJ0xlcyBvcHRpb25zIENTViBkb2l2ZW50IGZvcm1lciB1biBvYmpldCBKU09OLicgfQogICAgICAgIGZvcmVhY2ggKCRwIGluICRjb3Jwcy5vcHRpb25zLlBTT2JqZWN0LlByb3BlcnRpZXMpIHsgJG9wdGlvbnNbJHAuTmFtZV0gPSAkcC5WYWx1ZSB9CiAgICB9CiAgICBzd2l0Y2ggKCRvcGVyYXRpb24pIHsKICAgICAgICAnYXBlcmN1JyB7IFNlbmQtUHNTcWxpdGUgMjAwICgkcy5BcGVyY3VDc3YoJGNoZW1pbiwkY29ycHMudGVsZXZlcnNlbWVudCwkY29ycHMubm9tLCRvcHRpb25zKSkgfQogICAgICAgICdwbGFuJyB7IFNlbmQtUHNTcWxpdGUgMjAwICgkcy5QbGFuSW1wb3J0Q3N2KCRjaGVtaW4sJGNvcnBzLnRlbGV2ZXJzZW1lbnQsJG9wdGlvbnMpKSB9CiAgICAgICAgJ2RlbWFycmVyJyB7CiAgICAgICAgICAgICR0cmF2YWlsID0gJHMuRGVtYXJyZXJJbXBvcnRDc3YoJGNoZW1pbiwkY29ycHMudGVsZXZlcnNlbWVudCwkb3B0aW9ucywkRXRhdC5SYWNpbmVUZWxldmVyc2VtZW50cykKICAgICAgICAgICAgU2VuZC1Qc1NxbGl0ZSAyMDAgKFtQc1NxbGl0ZS5Kc29uXTo6VGV4dGUoJHRyYXZhaWwuQmlsYW4oKSkpCiAgICAgICAgfQogICAgfQp9Cgpmb3JlYWNoICgkbm9tIGluICd0YWJsZXMnLCdjb2xvbm5lcycsJ3Byb2dyZXNzaW9uJywncmVqZXRzJykgewogICAgUmVnaXN0ZXItUHNTcWxpdGVSb3V0ZSBHRVQgIi9hcGkvbW9kdWxlcy9pbXBvcnQtY3N2LyRub20iICR0cmFpdGVtZW50Cn0KZm9yZWFjaCAoJG5vbSBpbiAnYXBlcmN1JywncGxhbicsJ2RlbWFycmVyJywnYW5udWxlcicpIHsKICAgIFJlZ2lzdGVyLVBzU3FsaXRlUm91dGUgUE9TVCAiL2FwaS9tb2R1bGVzL2ltcG9ydC1jc3YvJG5vbSIgJHRyYWl0ZW1lbnQKfQ=="))
@@ -9192,7 +9755,7 @@ $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::De
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/icones.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
-$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAJ2WwW7cIBCG75XyDg7neK3eqsreWw+VemiUvgCB2fUkGJxh7GTfvmB3Fdch7MoHC3n4f/6PHS+ivtVO8amHouXO7L/UcSiMtMdGHEjEAkgdhg5YFqqV5IEbMfCh/CbOZSs7aMSI8No7YlEoZxlskL2i5rbRMKKCcnq5K9AiozSlV9JA8zUuYtA+FwSmERisomgJDo3QkuX3uzjPyAb2vx/Kh/tfP//8qKu5sDR6PhnwLQCf7b0v/YtBhp3yXlwQy743qCSjs9fIQYd1B4oBZ3n173d6dPoUBo1jgboRJBVaEPu6CpVQ94qw58KTmjcLfvfk4/Q8sVKMYLWjqieQindDp68QhwZeUjK8cT54ucGM7EhoDOQUBEf0TFlNNfNUsuzJ9W4FdpNvRdU5PZile2rIzSrig2qdkQJ6JDeEDTq7EWnhz0JlclJYsTnhQy21sxbWfbyWbb1IFvBSYooSu3gYlMqP2wAX/ixbJieJZTW8bSSarHmY5OopjieHlgfa2r53e5bn85QUUycxHtzSKthGtVwgy5VLSpHFPy0hfDi1rgVb+LNcmZwUFoFqgcKzjerdnoX6PCXN9DKEDWwlms0XeNIJKRovhxGOkvRGoIU/y5TJSWJNtY0f09mcB0ol/K9dXjpWsmq6RtTVfCn7C3E4rjylCQAA"))
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAJ2WQW7bMBBF9wVyB4XryEJ3RSF510WBLhqkF6DJsTUJRSrDkRLfvpRUI6rM0IIWBuHR//MfRZpmea+d4nMLWc2N2X8phyEz0p4qcSQxFEDqMDTAMlO1JA9ciY6P+TdxKVvZQCV6hLfWEYtMOctgg+wNNdeVhh4V5OOXhwwtMkqTeyUNVF+HJgbtS0ZgKoHBKrKa4FgJLVl+fxieM7KB/e+n/Onx188/P8piKsyNns8GfA3AF3vrc/9qkGGnvBc3xLJtDSrJ6OwaOejQt6Mh4CIv/r2ng9PnMGjsM9SVIKnQgtiXRaiEuleELWee1DRZ8LtnPzyeHiwUPVjtqGgJpOJd1+gV4rCAt5QM75wOnk8wITsRGgMpBcEJPVNSU0w8hcxbcq1bgN2ll6JonO7M3D0uyN0i4kq1zIgBHch1YYLObkSa+ZNQiZwYVtg2CtpxfVgelu9/LdxVlyTizcwY6LCLwi8q185aWG64tZzLJknMW4kxSmyGUytXvt8GOPMn2RI5USyr4X0j0WhNw0S7xzieHVruaOvyfdiTPJ+nxJgaicM/jAx7chvVvEGSK5UUIxtOF0K4Ol7Xgs38Sa5ETgyLQNVA4bON6sOehPo8Jc702oUJbCWazDd44gkxGi+7Hk6S9EagmT/JlMiJYo21jZvpYk4DxRL+185vRwtZMd53ymK6Pf4FwGIsVk4KAAA="))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/"] = @{Type="text/html"; Texte=$lecteur.ReadToEnd()}
@@ -9216,6 +9779,16 @@ $buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEANVb3XLcu
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/modules/brouillons.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
+$lecteur.Dispose()
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAJ1V246bMBB971f4pVJSxQiy2XRr1P2R1T449gTcNTYyJpdd9d875hIgIau2ikQsMz4zc3zOEAlPpRV1AcaTjy+EFNxlyrADdwtKgW6WKSm5lMpkk71CGXpU0ucsTkm7EFyLRRLHXwkla/KNDOHLFIHtAdxe2yPjtbcpkaoqNT+zvYZTSsKTSuVAeGUNE1bXhUlJxstL1gdE+f0lGtf7jFk+mrPMWAMpuXqfr1dkuvEQ4q3xtFLv0EF7mmxDR23j2E5fKT06zM/N+ZiDm0EHLsEh4M46XNCd9d4WLClPpLJayY6A8HYgsY8adUV+1ZVX+zMVWBgCs6rkAugO/BHA9Gm1ygxgshnemjLDIyU8hFHloaiYQCxwUxLXSzLO3HVU2xGwMloZoC3+HN4VDdHOmxfuFKelg6oC+dO7Gl4HXvAyresq4CKgYObZzRtkbiTwGqH++XIirSof+Gq12Wqujcmc0hpaZZTcmC7DWNBDup4VPCRv9DgBRIzeKHiu7T2swkmKBCKMB9oqu2KYruCnRbxK9u4KiGFOvtMgEdGiFJQ/s2j72AcZW/SiT0hC1nFcni7tw15paL18bThMR3NQWe7ZZnvILyXe0Wt3eY5LVVdd0w71M5PKh2oxYfNPkS1b+wnj49i8s+RoKzR6zFFktFE+erkV88zhQLKtVDMk0DTi7ZwSb8vA8ztVqBYkZe6gJFHFVaUGRSTrx1nevGTG51TkSssF2uXm3Hae70jwKkRdm7l3zay9ZgvtlTsoMombWsMNdhtPoyJKG0ZDOCFqV6GrMsd3U4d5OHkYXV4oznFlmjzdTWvYe7b+fHg1MbcGaGfT84irizy7SofSN+tR6cJKmLh7LAMcJ7QVwj3PjyT98BQkfSX5NglIxKzDoO5iheZFuWiMs3pAK6weN7hc/uU3qbszxbXN6ob1hmhlsCbl+48hXt7ie+h99SM+HO99RIf6n+K79fep0Bd+8WJLMK/L0byefPm60DZqFPTZ+Lrgsx0Xb9LZMogCl5mztZHMZTuOgyr8os3l1DA5/3eOXDPSVvQH+7Dm7ZEIAAA="))
+$gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+$lecteur = [IO.StreamReader]::new($gz,$utf8)
+$fichiers["/modules/concepteur-table.css"] = @{Type="text/css"; Texte=$lecteur.ReadToEnd()}
+$lecteur.Dispose()
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
+$gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+$lecteur = [IO.StreamReader]::new($gz,$utf8)
+$fichiers["/modules/concepteur-table.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
 $buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAI1U227bMAx9z1foZUADTEHS7mGzP2XYg2LRNlda0nRpkhX991GRncRJuxQBHF+oQ/LwHK5AY0RrpLbGAATxKjQGR+pQtQT7WuRrtSn/UqOHJodXjaU0mFoMaGQP2PWxWpenHerY54e3xQq0tCkiha/ifC9IbYHKG/AekhevC3GVVhF2RmKEIVQNmAi+Fp1y1YvyD1KCfFyOJe08v82XenGbEE1rbxI5pTWa7gJKTLdPjLq1XoOXWxujHaqN24tgCfUYk78u56lEiN6ajpkb1H5s/+nxy5yA0vQxxnfMEkEbK5WivQpD41LksALz49Htp4CQnPM4gJ83JHgS1k/NHF8upyOnmK1qnjtvk9GzQB562nO0fQHfkt0VMpU57HrwMKGcSbyk9rdN3igSIQ3c0uG9JK01WjrFulJpqmkutlXnkQhkY3nCptQaGm+J5HxKvcx6AFnil2LNv2/fT+S8iyqizvQkH5ifBojuBK9MGs4HnMWiuhRYDQGIhV8Za+AOyk/lUUkPij/R4dfVgCLsY5HZmEZDqxLFe6WNn0Q+rxh85pgt2ea5HiWzWa9ZeqMlG0XNw/sMSsHa4jomntfiwloMfjHN6JUJjtMarvOmm2xEHl+FhkWDsTzJEA8EzJcfFGU4Qs79+ap2PVtfctIGKpel6CHgXxgHMOm16lFrMBmfpZlTjAHFw7yEFv8RnUPIAhmLKl68WikTO/JI8Wz5FG9MLijeH6GO5j/VWIDHrRKt+2ClXAGebXWtR2fDsZ8qRGyeD7XImOv63lqbw2t8YejPbcKPapatwi3BDfYq/CHJyvAK42nhnXJs2Lw3zbJI6EOnvC3+ATPxfkOlBgAA"))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
@@ -9341,6 +9914,11 @@ $buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAJVVXW4TM
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
 $lecteur = [IO.StreamReader]::new($gz,$utf8)
 $fichiers["/textes/brouillons.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
+$lecteur.Dispose()
+$buf = [IO.MemoryStream]::new([Convert]::FromBase64String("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"))
+$gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+$lecteur = [IO.StreamReader]::new($gz,$utf8)
+$fichiers["/textes/concepteur-table.js"] = @{Type="application/javascript"; Texte=$lecteur.ReadToEnd()}
 $lecteur.Dispose()
 $buf = [IO.MemoryStream]::new([Convert]::FromBase64String("H4sIAAAAAAAEAGVUzU4bMRC+8xQjn0DQKHDcKkUoCi0lhN9U6tF4nWDk9W7t3QhRIXHlEXrjVDVP0Hv3Tfok/WzvT1Avyex4fr/5Zi6uz/K00tINUrlQRtkb+VBKt81kqkqVm3dpboyUju3R9y2ivFpZZRMGJ7VQ0hI86WA4pMLKTNW/LD61WprgUKrSyoTVLzEUNIXmi9ykCbv43xzRuSgrrpWTyHDUyfCTxsqlcgiHl0n/gSduDMr3DlGAylVFYVXmldetGOJbKe64XfqHq1YkzWMJcLzPK2u4TtjnKND15RTqFdeysi5hX6IA+3rdlKxSadAn2jwJ0kJxU8LHACmpNfRHiFoiT2Vklyj8J2y6+Yn4G1A4qaXwqKGHet3IZqPcAY1Lq6lApcRjij064/dR45MB7KUcRGBRZsKODzA/SvPqVksSWolom7Wz/PM7xNwdRv1sPp16Xf0CqIomUwTZqy8rVZYbBUUDuTkcZBa5WSib8dCKodEH6mdCbHfbjEajfTokJiSiNQBR4r8d3s0uawmyA/GQplCH+UrnENIhIQnuBE8lub/PP3hRaPWtwigA0B2H1FQHInE/SZViduTqdcFtvc68YYQI6Y2f43lRr22oN8RGU4j7E1NqcJIt+0UwChU0zoF7QvhRhtH2aCDnoKFgqayPMW1hM6haPsDIT6xCdzl+gEZDrUAo+MJTVy1nWiZ3YVvKI3UAuYN1bjoAoklwAcA9shsvLkbDWDNl3u7ao+dOHP+jn3m2gQHxFYqkVPar14B6y004IH4/O7mnjAkg9xgR2l4gOWw8ArlZavwdonvBtUBqADAOEoxbfpWWK4DvEn+giNjs/CZwl8E2kErk2ucloLyUYTXiRsca4TGfnVzOJ519fKVmKODLff3a2Y4/TcanLMyvsQvjcAVWFBPkzneHquLN85jgu+RYuS7E8fnV5OTjjE4nX7ucec+6lcp1LLNvzscRaJrqNTRm6U/ngCHc01sQEK73wfVSgZTKBOL7I4W6sBOPCA/ws1vrOVr65UeCfapfaR/HfDgcNrQSdzLjcMuKHPvm70bql6y7zaQDewudo/gA6dbTzvutf6HMmp5WBgAA"))
 $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
