@@ -1,0 +1,35 @@
+.corps-recherche { margin:var(--e-4); padding:var(--e-5); align-self:flex-start; width:min(980px, calc(100% - 2 * var(--e-4)));
+  display:grid; gap:var(--e-3); overflow:auto; max-height:calc(100% - 2 * var(--e-4)); box-sizing:border-box; }
+.rs-entete { display:grid; gap:var(--e-2); padding-bottom:var(--e-3); border-bottom:1px solid var(--bord); }
+.rs-entete h2 { margin:0; font-size:var(--t-16); }
+.rs-entete p { margin:0; }
+.rs-formulaire { display:grid; gap:var(--e-2); }
+.corps-recherche .saisie-groupe > .saisie { flex:1; min-width:0; }
+.rs-filtres { display:flex; flex-wrap:wrap; gap:var(--e-2) var(--e-5); }
+.rs-groupe { display:flex; flex-wrap:wrap; gap:var(--e-1) var(--e-3); margin:0; padding:var(--e-1) var(--e-3) var(--e-2);
+  border:1px solid var(--bord-faible); border-radius:var(--r-2); }
+.rs-groupe legend { padding:0 var(--e-1); font-size:var(--t-12); color:var(--texte-2); font-weight:var(--g-moyen); }
+.rs-bilan { font-size:var(--t-12); color:var(--texte-2); min-height:1.4em; }
+.rs-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--e-2); }
+.rs-annonce { font-size:var(--t-12); }
+.rs-avertissements { font-size:var(--t-12); color:var(--avert); }
+.rs-avertissements ul { margin:var(--e-1) 0 0; padding-left:var(--e-5); }
+.rs-liste { display:grid; gap:1px; border:1px solid var(--bord); border-radius:var(--r-2); background:var(--bord-faible); }
+.rs-objet { display:grid; gap:var(--e-1); padding:var(--e-2) var(--e-3); background:var(--fond-surface); cursor:default; min-width:0; }
+.rs-objet:hover { background:var(--fond-survol); }
+.rs-objet.actif { background:var(--fond-selection); }
+.rs-objet:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
+.rs-ligne-objet { display:flex; flex-wrap:wrap; align-items:baseline; gap:var(--e-1) var(--e-2); min-width:0; }
+.rs-nom { font-family:var(--police-code); font-weight:var(--g-moyen); overflow-wrap:anywhere; }
+.rs-type { min-width:7.5em; justify-content:center; }
+.rs-nombre { margin-left:auto; font-size:var(--t-12); }
+.rs-colonnes { display:flex; flex-wrap:wrap; gap:var(--e-1) var(--e-3); font-size:var(--t-12); color:var(--texte-2); }
+.rs-colonne code { font-family:var(--police-code); color:var(--texte); }
+.rs-extrait { font-size:var(--t-12); line-height:1.35; padding:var(--e-1) var(--e-2); border-radius:var(--r-1);
+  background:var(--fond-alterne); max-height:24em; overflow:auto; }
+.rs-coupe { color:var(--texte-3); }
+.rs-suite { justify-self:start; }
+.rs-plus { justify-self:start; }
+.rs-aide { margin:0; font-size:var(--t-11); }
+.corps-recherche mark.sql-trouve { color:inherit; }
+@media (forced-colors:active) { .rs-objet.actif { outline:2px solid Highlight; } }

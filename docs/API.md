@@ -67,6 +67,7 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/modules/proprietes/base` | `{id}` | Fichiers, version, lecture seule et PRAGMA de la base |
 | `POST /api/modules/proprietes/mesurer` | `{id, type, nom, mesure, travail}` ; `mesure` : `lignes` ou `taille` ; `travail` comme pour la sauvegarde | Comptage ou taille `dbstat` sur une connexion enfant, `{interrompu:true}` après un arrêt |
 | `POST /api/modules/proprietes/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune mesure de ce nom n’est en cours |
+| `POST /api/modules/recherche` | `{id, texte, casse?, accents?, motEntier?, expression?, types?, lieux?}` | `{objets[], total, objetsTrouves, parcourus, schemas[], tronque, avertissements[], dureeMs}` : [recherche dans le schéma](#recherche-dans-le-schéma), lecture seule, permise avec `-LectureSeule` |
 | `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités
@@ -107,6 +108,38 @@ Chaque objet porte `nom`, `type` (`table` ou `view`), `colonnes`, `cles` et `nom
 | `cles` | `id` de contrainte dans la table, `ordre` à partir de 0, colonne source `de`, `table` cible, colonne cible `vers` (peut être nulle pour une référence implicite à la clé primaire) |
 
 Pour reconstituer une clé étrangère composite, regrouper par table source et par `id`, puis ordonner par `ordre`.
+
+### Recherche dans le schéma
+
+`POST /api/modules/recherche` cherche un texte dans les noms d’objets, les noms de colonnes et le SQL de `sqlite_master`, sur tous les schémas de la connexion de la base (`main`, `temp`, bases attachées). Le guide [RECHERCHE.md](RECHERCHE.md) décrit l’interface.
+
+| Champ | Contrat |
+| --- | --- |
+| `id` | Session de la base, 404 si elle est absente |
+| `texte` | Chaîne de 1 à 500 caractères, non blanche |
+| `casse`, `accents` | Booléens, `false` par défaut : la comparaison ignore la casse et les accents. `true` les respecte. |
+| `motEntier` | Booléen : l’occurrence n’est ni précédée ni suivie d’une lettre, d’une marque, d’un chiffre ou d’un `_` |
+| `expression` | Booléen : `texte` est une expression régulière .NET (mode multiligne), avec un délai de 250 ms par texte évalué |
+| `types` | Tableau parmi `table`, `view`, `index`, `trigger` ; tous par défaut |
+| `lieux` | Tableau parmi `nom`, `colonne`, `sql` ; tous par défaut |
+
+Exemple de réponse, abrégée, avec une durée illustrative
+
+```json
+{"objets":[
+  {"schema":"main","type":"table","nom":"commandes","table":"commandes","sql":"CREATE TABLE commandes(id, montant REAL)",
+   "nombre":2,"partiel":false,"occurrences":[
+     {"lieu":"colonne","colonne":"montant","debut":0,"fin":7},
+     {"lieu":"sql","ligne":1,"debut":27,"fin":34}]}],
+ "total":2,"objetsTrouves":1,"parcourus":9,"schemas":["main","temp"],"tronque":false,"avertissements":[],"dureeMs":3}
+```
+
+- Les objets sont rangés par schéma (`main`, `temp`, puis l’ordre de `PRAGMA database_list`), par type puis par nom sans casse. Les noms commençant par `sqlite_` sont exclus. `table` reprend `tbl_name`, `sql` le texte complet de `sqlite_master` (ou `null`).
+- `debut` (inclus) et `fin` (exclue) sont en **unités UTF-16** dans le nom, la colonne ou le SQL selon `lieu`. `ligne` numérote à partir de 1 la ligne du SQL où commence l’occurrence. Sans respect des accents, ces positions restent celles du texte d’origine.
+- `nombre` compte toutes les occurrences de l’objet, `occurrences` en détaille au plus 100 (`partiel:true` au-delà). `total` additionne les `nombre`, `objetsTrouves` compte les objets trouvés, `parcourus` les objets examinés après le filtre de type. Au-delà de 5 000 objets trouvés, la liste est coupée et `tronque` vaut `true`.
+- `avertissements` liste `{schema, type, nom, erreur}` pour chaque table ou vue dont les colonnes n’ont pu être lues (vue invalide, module virtuel absent). La recherche continue.
+- Une entrée invalide, une expression régulière invalide, un motif plus lent que le délai ou une recherche qui dépasse le budget de 5 000 ms donnent 400 avec `erreur`.
+- La route ne fait que lire. Elle est permise en lecture seule et avec `-LectureSeule`.
 
 ### Exécution et interruption
 
