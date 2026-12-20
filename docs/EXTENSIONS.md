@@ -88,7 +88,7 @@ Le mode `enregistrer` propose un champ de nom dans le dossier courant. Par exemp
 
 ### Ordre et sous-menus de l’explorateur
 
-Le socle trie les actions visibles de `menuContextuel` par `groupe` numérique croissant (100 par défaut), puis par `ordre` numérique croissant (0 par défaut), puis par libellé en français. Un trait sépare deux groupes visibles. Réservez 10 aux lectures, 20 à l’édition, 30 aux scripts, 40 aux outils, 50 au renommage et à la suppression, 60 à l’actualisation. Une action sans groupe, comme « À propos de PS-SQLITE », reste en fin de menu.
+Le socle trie les actions visibles de `menuContextuel` par `groupe` numérique croissant (100 par défaut), puis par `ordre` numérique croissant (0 par défaut), puis par libellé en français. Un trait sépare deux groupes visibles. Réservez 10 aux lectures, 20 à l’édition, 30 aux scripts, 40 aux outils, 50 au renommage et à la suppression, 60 à l’actualisation, 70 à la sauvegarde, 90 aux propriétés (toujours en dernier). Une action sans groupe, comme « À propos de PS-SQLITE », reste en fin de menu.
 
 Fournissez `sousMenu` à la place de `executer` pour ouvrir un second niveau. Ses entrées suivent les mêmes règles de visibilité, de disponibilité et de tri avec le contexte du parent. Une action indisponible peut donner une infobulle par `raison(contexte)`. À défaut, le socle signale la lecture seule de la session ou une indisponibilité générale. Ne mettez aucune écriture dans les prédicats.
 

@@ -1,0 +1,27 @@
+.corps-proprietes { margin:var(--e-4); padding:var(--e-5); align-self:flex-start; width:min(860px, calc(100% - 2 * var(--e-4)));
+  display:grid; gap:var(--e-4); overflow:auto; }
+.pr-entete { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--e-2) var(--e-3);
+  padding-bottom:var(--e-3); border-bottom:1px solid var(--bord); }
+.pr-entete h2 { margin:0; font-size:var(--t-16); overflow-wrap:anywhere; }
+.pr-entete p { grid-column:1 / -1; margin:0; }
+.pr-actions { display:flex; flex-wrap:wrap; gap:var(--e-2); }
+.pr-section { display:grid; gap:var(--e-2); }
+.pr-section h3 { margin:0; font-size:var(--t-12); text-transform:uppercase; letter-spacing:.04em; color:var(--texte-3); }
+.pr-section dl { margin:0; display:grid; gap:var(--e-1); }
+.pr-ligne { display:grid; grid-template-columns:240px minmax(0,1fr); gap:var(--e-3); align-items:start; }
+.pr-ligne dt { color:var(--texte-2); overflow-wrap:anywhere; }
+.pr-ligne dd { margin:0; display:flex; gap:var(--e-2); align-items:flex-start; min-width:0; }
+.pr-valeur { overflow-wrap:anywhere; user-select:text; min-width:0; }
+code.pr-valeur { font-family:var(--police-code); font-size:var(--t-12); }
+.pr-copier { opacity:0; flex:none; }
+.pr-ligne:hover .pr-copier, .pr-copier:focus-visible { opacity:1; }
+.pr-note { margin:0; }
+.pr-sql { display:grid; gap:var(--e-2); }
+.pr-sql pre { margin:0; padding:var(--e-3); max-height:320px; overflow:auto; background:var(--fond-panneau); border:1px solid var(--bord);
+  border-radius:4px; font-family:var(--police-code); font-size:var(--t-12); white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+.pr-arbres { border-collapse:collapse; font-size:var(--t-12); }
+.pr-arbres th, .pr-arbres td { padding:2px var(--e-3) 2px 0; text-align:left; border-bottom:1px solid var(--bord); }
+.pr-arbres th { color:var(--texte-2); font-weight:600; }
+.pr-arbres td.nombre { text-align:right; font-variant-numeric:tabular-nums; }
+.corps-proprietes .bandeau p { margin:var(--e-2) 0 0; }
+.pr-annonce { margin:0; }

@@ -63,6 +63,10 @@ Le fichier livré requiert Windows, le mode PowerShell `FullLanguage`, la DLL sy
 | `POST /api/modules/historique/vider` | `{}` | `{}` après suppression du fichier d’historique |
 | `POST /api/modules/sauvegarde/lancer` | `{id, chemin, travail, verifier?, compresser?, remplacer?}` ; `travail` : 16 à 64 chiffres hexadécimaux minuscules choisis par le client | Si le fichier existe sans `remplacer` : `{confirmer:true, chemin}`. Sinon flux NDJSON : `{etape:"copie", pages, total}` au plus toutes les 150 ms, `{etape:"verification"}`, `{etape:"compression"}`, puis `{fin:true, messages:[], chemin, octets, pages, taillePage, compresse, dureeMs, verification?}` ou `{messages:[], erreur, interrompue}` |
 | `POST /api/modules/sauvegarde/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune sauvegarde de ce nom n’est en cours |
+| `POST /api/modules/proprietes/objet` | `{id, type, nom}` ; `type` : `table`, `view`, `index`, `trigger` ou `systeme` | Propriétés de l’objet de `main`, ou `{disparu:true, …}` : voir [Propriétés](#propriétés) |
+| `POST /api/modules/proprietes/base` | `{id}` | Fichiers, version, lecture seule et PRAGMA de la base |
+| `POST /api/modules/proprietes/mesurer` | `{id, type, nom, mesure, travail}` ; `mesure` : `lignes` ou `taille` ; `travail` comme pour la sauvegarde | Comptage ou taille `dbstat` sur une connexion enfant, `{interrompu:true}` après un arrêt |
+| `POST /api/modules/proprietes/interrompre` | `{travail}` | `{interrompu}` : `false` si aucune mesure de ce nom n’est en cours |
 | `GET /api/modules/a-propos` | Aucune | Objet `{produit, version, date, description, auteur, courriel, societe, sqlite, simulee, limitations[], dll, versionDll, windows, clr, composants[{nom, version, licence}]}` |
 
 ### Capacités
@@ -141,6 +145,25 @@ Exemple de réponse sur une session neuve, avec une durée illustrative
 - `modifications` et `dernierId` reflètent `sqlite3_changes` et `sqlite3_last_insert_rowid` de la connexion. Un SELECT peut donc conserver les compteurs d’une écriture précédente. `dureeMs` couvre l’exécution et la construction du JSON sur le thread SQLite. La file, le transport et le rendu sont exclus.
 - La réponse est construite en C# pendant la lecture, puis envoyée en un bloc. La limite SQLite de longueur est fixée à 16 Mio et l’écrivain contrôle la taille après chaque valeur de ligne à 32 × 1 024 × 1 024 caractères. Réduire le plafond pour les jeux larges.
 - L’interruption vise le travail en cours. Les travaux en attente reprennent ensuite. Un lot ne crée aucune transaction implicite commune aux instructions. Utiliser explicitement BEGIN, COMMIT et, selon l’état transactionnel, ROLLBACK pour un traitement atomique.
+
+### Propriétés
+
+Les routes du module `proprietes` sont en lecture seule, y compris sur une base ouverte en écriture. `objet` et `base` s’exécutent sur la connexion de la session, dans sa file de travaux. `mesurer` ouvre une connexion enfant dans le même mode que la base, y exécute la mesure et la ferme : la connexion de la base reste disponible pendant un comptage. La fermeture de la base ou du serveur interrompt la mesure. Voir le [guide](PROPRIETES.md).
+
+| Route | Réponse 200 |
+| --- | --- |
+| `objet` | `{nom, type, nature, typeSqlite, schema, table, parent, sql, version, options?, structure, lignes, comptable, stockage, dbstat, dureeMs}` |
+| `base` | `{chemin, nom, fichier, wal, shm, journal, lectureSeule, lectureSeuleSqlite, fichierLectureSeule, sqlite, version, simulee, options, dureeMs}` |
+| `mesurer` avec `lignes` | `{mesure, nom, nombre, dureeMs}` |
+| `mesurer` avec `taille` | `{mesure, nom, disponible:false, dureeMs}` sans `dbstat`, sinon `{mesure, nom, disponible:true, pages, octets, debordement, utile, libre, pagesBase, part, arbres[{nom, role, pages, octets, debordement}], dureeMs}` |
+| `mesurer` arrêtée | `{mesure, interrompu:true, dureeMs}`, avec `motif` si la base était fermée |
+
+- `nature` vaut `table`, `view`, `index`, `trigger`, `systeme` (table `sqlite_…`), `schema` (catalogue `sqlite_master`), `virtuelle` ou `auxiliaire` (table interne d’une table virtuelle, nommée dans `parent`). `table` est la table d’un index ou d’un déclencheur. `sql` est `null` pour le catalogue et les index automatiques.
+- `options` (tables seulement, pas le catalogue) : `{strict, sansRowid, autoincrement, sequence, virtuelle, module, source}` ; `source` vaut `liste` (`PRAGMA table_list`, depuis 3.37), sinon `create` (analyse du texte CREATE).
+- `structure` : pour une table ou une vue `{colonnes, generees, cachees, declencheurs}` et, pour une table, `{index, indexAutomatiques, clesEtrangeres}` ; pour un index `{colonnes, unique, partiel, automatique}` ; pour un déclencheur `{moment, evenement}`. `erreur` remplace ces champs si SQLite ne peut plus décrire l’objet (vue orpheline).
+- `lignes` : `{applicable, analyse, stat4, estimation, index}`. `analyse` indique la présence de `sqlite_stat1`, `estimation` le nombre de lignes qu’elle donne (ou `null`) et `index` l’arbre retenu (`null` pour la table elle-même). SQLite n’enregistre pas la date de l’analyse.
+- `fichier`, `wal`, `shm` et `journal` : `{chemin, present, octets}`. `options` de la base : `page_size`, `page_count`, `freelist_count`, `tailleCalculee`, `encoding`, `journal_mode`, `auto_vacuum`, `user_version`, `application_id`, `schema_version`, `data_version`, `foreign_keys`, `synchronous`, `cache_size`, lus par des PRAGMA sans argument.
+- Un objet renommé, supprimé ou remplacé par un objet d’un autre type donne, sur `objet` et `mesurer`, une réponse 200 `{disparu:true, nom, type, message}`. Une erreur SQL de la mesure (vue orpheline) donne 400 ; un `type`, une `mesure` ou un `travail` invalides aussi ; une session inconnue 404. Un `travail` déjà en cours est refusé (400). Compter un index ou un déclencheur est refusé (400).
 
 ## Erreurs
 
