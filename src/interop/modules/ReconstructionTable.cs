@@ -124,9 +124,12 @@ public sealed partial class Connexion {
     }
 
     sealed class CopieSecurite {
+        const int LimiteChemin = 259, LimiteFragment = 16, TailleEmpreinte = 10;
+        const string Marque = "pssqlite-", Extension = ".sqlite";
+        const string MotifCheminLong = "Le chemin du dossier des copies est trop long. Choisissez un dossier plus court pour que le chemin complet de la copie tienne en 259 caractères.";
         public string Dossier, Motif, Fichier;
         public long Duree;
-        string prefixe;
+        string prefixe, ancienPrefixe, chemin;
         public Hashtable Description() {
             return new Hashtable {{"possible",Motif == null},{"dossier",Dossier},{"motif",Motif},
                 {"methode",N.Version >= 3027000 ? "VACUUM INTO" : "backup"}};
@@ -141,7 +144,7 @@ public sealed partial class Connexion {
             return texte.ToString();
         }
 
-        public CopieSecurite(Connexion c,string schema) {
+        public CopieSecurite(Connexion c,string schema,string table) {
             var ligne = c.Lire("PRAGMA database_list").Find(r => (string)r[1] == schema);
             string fichier = ligne == null ? null : ligne[2] as string;
             if (schema == "temp" || String.IsNullOrEmpty(fichier)) {
@@ -153,24 +156,40 @@ public sealed partial class Connexion {
                 string choix = Environment.GetEnvironmentVariable("PSSQLITE_COPIES");
                 Dossier = Path.GetFullPath(String.IsNullOrWhiteSpace(choix) ?
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PS-SQLITE","copies") : choix);
+                string date = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss",CultureInfo.InvariantCulture);
+                string id = Convert.ToBase64String(Guid.NewGuid().ToByteArray()).TrimEnd('=').Replace('+','-').Replace('/','_');
+                // Réserver l'empreinte, la date, l'identifiant et les séparateurs avant de raccourcir les noms.
+                int place = LimiteChemin - Path.Combine(Dossier,Marque + date + "+++" + id + Extension).Length
+                    - TailleEmpreinte * 2 - 1;
+                if (place < 2) {
+                    Motif = MotifCheminLong;
+                    return;
+                }
                 if (File.Exists(Dossier)) throw new IOException("Le dossier des copies désigne un fichier.");
                 if (new DriveInfo(Path.GetPathRoot(Dossier)).AvailableFreeSpace < taille + 1048576L)
                     Motif = "Espace libre insuffisant pour la copie de sécurité.";
-                // Deux bases homonymes dans des dossiers distincts ont des rétentions séparées.
+                string nomBase = Fragment(Path.GetFileName(fichier));
+                string nomTable = Fragment(table);
+                // Garder la même empreinte pour les deux formats de nom.
                 using (var h = SHA256.Create()) {
-                    byte[] empreinte = h.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(fichier).ToUpperInvariant()));
-                    prefixe = "pssqlite-" + Fragment(Path.GetFileName(fichier)) + "-" +
-                        BitConverter.ToString(empreinte,0,10).Replace("-","") + "-";
+                    byte[] octets = h.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(fichier).ToUpperInvariant()));
+                    string empreinte = BitConverter.ToString(octets,0,TailleEmpreinte).Replace("-","");
+                    prefixe = Marque + empreinte + "-";
+                    ancienPrefixe = Marque + nomBase + "-" + empreinte + "-";
                 }
+                int longueurBase = Math.Min(Math.Min(nomBase.Length,LimiteFragment),place / 2);
+                int longueurTable = Math.Min(Math.Min(nomTable.Length,LimiteFragment),place - longueurBase);
+                longueurBase = Math.Min(Math.Min(nomBase.Length,LimiteFragment),place - longueurTable);
+                chemin = Path.Combine(Dossier,prefixe + date + "+" + nomBase.Substring(0,longueurBase) + "+"
+                    + nomTable.Substring(0,longueurTable) + "+" + id + Extension);
+            } catch (PathTooLongException) {
+                Motif = Dossier == null ? MotifCheminLong : "Le chemin de la base est trop long pour préparer la copie de sécurité.";
             } catch (Exception e) { Motif = "Dossier de copie indisponible. " + e.Message; }
         }
 
-        public void Creer(Connexion c,string table) {
+        public void Creer(Connexion c) {
             if (Motif != null) throw new InvalidOperationException(Motif + " Accord sansCopie requis.");
             var chrono = Stopwatch.StartNew();
-            string date = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff",CultureInfo.InvariantCulture);
-            string nom = prefixe + date + "-" + Fragment(table) + "-" + Guid.NewGuid().ToString("N") + ".sqlite";
-            string chemin = Path.Combine(Dossier,nom);
             string partiel = Path.Combine(Dossier,Guid.NewGuid().ToString("N") + ".partiel");
             try {
                 Directory.CreateDirectory(Dossier);
@@ -195,13 +214,24 @@ public sealed partial class Connexion {
         // Seulement nos noms complets, après publication d'une nouvelle copie ouvrable.
         void Purger() {
             try {
-                var modele = new Regex(@"\A" + Regex.Escape(prefixe) + @"[0-9]{8}-[0-9]{6}-[0-9]{7}-[\p{L}\p{Nd}_.-]{1,32}-[a-f0-9]{32}\.sqlite\z");
+                var modele = new Regex(@"\A" + Regex.Escape(prefixe) + @"[0-9]{8}-[0-9]{6}\+[\p{L}\p{Nd}_.-]{1,16}\+[\p{L}\p{Nd}_.-]{1,16}\+[A-Za-z0-9_-]{22}\.sqlite\z");
+                var ancienModele = new Regex(@"\A" + Regex.Escape(ancienPrefixe) + @"[0-9]{8}-[0-9]{6}-[0-9]{7}-[\p{L}\p{Nd}_.-]{1,32}-[a-f0-9]{32}\.sqlite\z");
+                var dossier = new DirectoryInfo(Dossier);
+                var autres = dossier.GetFiles(prefixe + "*" + Extension)
+                    .Where(x => !String.Equals(x.FullName,Fichier,StringComparison.OrdinalIgnoreCase) && modele.IsMatch(x.Name))
+                    .Concat(dossier.GetFiles(ancienPrefixe + "*" + Extension).Where(x => ancienModele.IsMatch(x.Name)));
                 int rang = 1;
-                foreach (var f in new DirectoryInfo(Dossier).GetFiles(prefixe + "*.sqlite")
-                    .Where(x => x.FullName != Fichier && modele.IsMatch(x.Name))
-                    .OrderByDescending(x => x.LastWriteTimeUtc)) {
-                    if (++rang <= 10 && f.LastWriteTimeUtc >= DateTime.UtcNow.AddDays(-30)) continue;
-                    try { f.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                DateTime limite = DateTime.UtcNow.AddDays(-30);
+                foreach (var f in autres.OrderByDescending(x => x.LastWriteTimeUtc)) {
+                    if (++rang <= 10 && f.LastWriteTimeUtc >= limite) continue;
+                    try {
+                        string aSupprimer = f.FullName;
+                        // Les anciennes copies publiées sous PowerShell 7 peuvent dépasser la limite.
+                        if (aSupprimer.Length > LimiteChemin && !aSupprimer.StartsWith(@"\\?\",StringComparison.Ordinal))
+                            aSupprimer = aSupprimer.StartsWith(@"\\",StringComparison.Ordinal) ?
+                                @"\\?\UNC\" + aSupprimer.Substring(2) : @"\\?\" + aSupprimer;
+                        File.Delete(aSupprimer);
+                    } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
             } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
@@ -290,10 +320,10 @@ public sealed partial class Connexion {
                     throw new InvalidOperationException("Réactivez les contraintes CHECK avant la reconstruction.");
                 version = Entier(schema + ".data_version");
                 Valider();
-                copie = new CopieSecurite(c,schema);
+                copie = new CopieSecurite(c,schema,table);
                 if (executer) {
                     d.Etape = 0;
-                    if (!d.SansCopie) copie.Creer(c,table);
+                    if (!d.SansCopie) copie.Creer(c);
                     Proceder();
                     return Bilan(null);
                 }
