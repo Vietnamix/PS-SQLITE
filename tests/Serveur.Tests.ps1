@@ -160,7 +160,14 @@ Describe 'Gestionnaire du fichier assemblé, transport en mémoire' {
         $lignes.colonnes[0].type | Should -Be 'INTEGER'
         $lignes.cles.table | Should -Contain 'produits'
         $lignes.cles.table | Should -Contain 'commandes'
-        ($schema | Where-Object nom -eq 'produits').colonnes.nom | Should -Contain 'prix_ttc'
+        $produits=$schema | Where-Object nom -eq 'produits'
+        $attendues=@('id','reference','libelle','description','categorie_id',
+                     'fournisseur_id','prix_ht','taux_tva')
+        if (($etat.Capacites | ConvertFrom-Json).version -ge 3026000) {
+            $attendues+='prix_ttc'
+        }
+        $attendues+=@('poids_g','vignette','actif')
+        ($produits.colonnes.nom -join ',') | Should -BeExactly ($attendues -join ',')
     }
 
     It 'applique le plafond par jeu et fournit la durée et les erreurs structurées' {

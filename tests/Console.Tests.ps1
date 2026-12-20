@@ -36,7 +36,11 @@ $bilan=@{Page=$encodage.CodePage; Code=$code; Erreur=$erreur; Sortie=($sortie -r
         $arguments='-NoProfile -File "{0}" "{1}" "{2}" {3} "{4}" {5}' -f $parent,$Exe,$Script,$portConsole,$fichier,$Cmd
         $p=Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -ArgumentList $arguments -PassThru
         try {
-            $p.WaitForExit(30000) | Should -BeTrue
+            $chrono=[Diagnostics.Stopwatch]::StartNew()
+            $termine=$p.WaitForExit(30000)
+            $phase=if ($Script -eq $dist) { 'conflit' } else { 'arrêt automatique' }
+            $detail="phase $phase, enfant $Exe, cmd=$Cmd, port $portConsole, parent $($p.Id)"
+            $termine | Should -BeTrue -Because "$detail, attente $($chrono.ElapsedMilliseconds) ms"
             $p.ExitCode | Should -Be 0
             [IO.File]::ReadAllText($fichier) | ConvertFrom-Json
         } finally { $p.Dispose() }

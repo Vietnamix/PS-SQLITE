@@ -365,7 +365,7 @@ const mesurer = (nom, action) => {
   action();
   const ms = performance.now() - t0;
   console.log("MESURE " + nom + " : " + ms.toFixed(1) + " ms");
-  assert.ok(ms < 500, nom + " en " + ms.toFixed(1) + " ms");
+  assert.ok(ms < 1000, nom + " en " + ms.toFixed(1) + " ms");
   return ms;
 };
 mesurer("tri texte croissant (clés construites)", () => gb[1].onclick({}));

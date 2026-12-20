@@ -71,9 +71,16 @@ Describe "Décision d’arrêt du serveur" {
         $suite=$onglet.Lancer('SELECT 2',$null,$null,1)
         $etat.Cycle.DemanderArret($etat.Sessions,1) | Should -Match 'exécution'
         $execution.IsCompleted | Should -BeFalse
-        $onglet.Interrompre() | Should -BeTrue
+        $chrono=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            $accepte=$onglet.Interrompre()
+            if ($accepte -or $execution.IsCompleted) { break }
+            Start-Sleep -Milliseconds 10
+        } while ($chrono.ElapsedMilliseconds -lt 4000)
+        $accepte | Should -BeTrue
         { $execution.GetAwaiter().GetResult() } | Should -Throw
-        $null=$suite.GetAwaiter().GetResult()
+        $execution.Exception.GetBaseException().Code | Should -Be 9
+        ($suite.GetAwaiter().GetResult() | ConvertFrom-Json).jeux[0].lignes[0][0] | Should -Be 2
         (Invoke-PsSqliteSimulation $etat /api/presence '{}').StatusCode | Should -Be 200
         $etat.Cycle.DemanderArret($etat.Sessions,1) | Should -Match 'Délai'
     }
@@ -145,6 +152,24 @@ Describe 'Cycle de vie sur HTTP local' {
             $premier.Prefixes.Add("http://localhost:$portCycle/")
             $premier.Start()
             { & $dist -Port $portCycle -NoBrowser } | Should -Throw '*Écoute impossible*Vérifiez*sans -Port*autre port*'
+            $voisin=$portCycle+1
+            $chrono=[Diagnostics.Stopwatch]::StartNew()
+            do {
+                $sonde=[Net.HttpListener]::new()
+                try {
+                    $sonde.Prefixes.Add("http://localhost:$voisin/")
+                    $sonde.Start()
+                    break
+                } catch {
+                    $cause=$_.Exception.GetBaseException()
+                    if ($cause -isnot [Net.HttpListenerException] -or
+                        $cause.NativeErrorCode -notin 32,183,10048) { throw }
+                    if ($chrono.ElapsedMilliseconds -ge 4000) {
+                        throw "Précondition non satisfaite, port voisin $voisin occupé."
+                    }
+                } finally { $sonde.Close() }
+                Start-Sleep -Milliseconds 50
+            } while ($true)
             $essai=@{Port=$portCycle}
             $second=Open-PsSqliteEcoute $essai $false
             $essai.Port | Should -Be ($portCycle+1)
