@@ -58,7 +58,7 @@ Les boutons **Copier le nom** et **Copier le SQL** au-dessus de la liste agissen
 
 ### Sélection dans l’explorateur
 
-Le contexte des modules ne permet pas encore de sélectionner un objet de l’explorateur. Le module appelle `contexte.selectionnerObjet({schema, type, nom, table})` si cette fonction existe ; sinon un clic choisit seulement le résultat dans la liste. Le point d’extension attendu du socle (`src/front/application.js`) est décrit dans le rapport de la tâche : déplier la catégorie, sélectionner et rendre visible le nœud, lui donner le focus, et renvoyer `false` pour un objet absent de l’arbre (schéma `temp` ou base attachée, que l’explorateur n’affiche pas).
+Un clic sur un résultat, Entrée dans la liste, le bouton **Sélectionner dans l’explorateur** et l’entrée du même nom dans le menu contextuel révèlent l’objet. L’explorateur déplie sa catégorie, sélectionne le nœud et lui donne le focus sans lire ses premières lignes. Les résultats des schémas `temp` et des bases attachées restent consultables dans la recherche. Seuls les objets de `main` figurent dans l’explorateur.
 
 ## Lecture seule
 

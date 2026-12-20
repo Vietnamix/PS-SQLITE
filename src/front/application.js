@@ -4,6 +4,7 @@ const {h, render} = preact;
 const html = htm.bind(h);
 const format = n => Number(n).toLocaleString("fr-FR");
 let cap, sessions=[], active, schema=[], selection, erreur, attente=false;
+let selectionParLecture=false, selectionDansTable=false;
 let activationSession=0, prochaineLectureSchema=0, derniereLectureSchema=0;
 let ouverture=false;
 let documents=[], documentActif=null, prochainDocument=0, menu=null;
@@ -11,17 +12,37 @@ let dossier, chemin="", nouveau="", ro=false, recents=[];
 let choixFichier=null;
 const derniersDossiers=new Map();
 // Explorateur : catégories hors /api/schema, détails chargés à l’ouverture d’un nœud, nœuds dépliés.
-let complements=null, filtre="";
+let complements=null, chargementComplements, filtre="";
 const details=new Map(), etatNoeuds=new Map();
 const estOuvert=(cle,defaut=false)=>etatNoeuds.has(cle) ? etatNoeuds.get(cle) : defaut;
 function basculer(cle,defaut=false) { etatNoeuds.set(cle,!estOuvert(cle,defaut)); rendre(); }
+const cleArbre=cle=>active.id+"|"+cle;
+const cleObjet=o=>o.type+":"+o.nom;
+const memeObjet=(a,b)=>!!a && a.type===b.type && a.nom===b.nom;
+const categorieAnnexe=type=>type==="index" ? "index" : type==="trigger" ? "declencheurs" : null;
+const sansAccent=s=>String(s).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+function marquerObjet(objet,{lecture=false,dansTable=false}={}) {
+  selection=objet;
+  selectionParLecture=lecture;
+  selectionDansTable=dansTable;
+}
 function chargerComplements(s) {
   complements=null;
   details.clear();
   const activation=activationSession;
-  api("schema/complements?id="+encodeURIComponent(s.id)).then(
-    c=>{ if (s===active && activation===activationSession) { complements=c; rendre(); } },
-    e=>{ if (s===active && activation===activationSession) { complements={erreur:e.message}; rendre(); } });
+  const publier=c=>{
+    if (s!==active || activation!==activationSession || chargement!==chargementComplements) return;
+    complements=c;
+    const categorie=categorieAnnexe(selection?.type);
+    if (categorie) {
+      const objet=c[categorie]?.find(o=>o.nom===selection.nom);
+      if (objet) selection={...objet,type:selection.type};
+      else marquerObjet(null);
+    }
+    rendre();
+  };
+  const chargement=api("schema/complements?id="+encodeURIComponent(s.id)).then(publier,e=>publier({erreur:e.message}));
+  chargementComplements=chargement;
 }
 function detailObjet(o) {
   const cle=active.id+"\n"+o.nom;
@@ -191,6 +212,7 @@ function contexteModule(module, cible={session:active}, doc, depuisMenu=false) {
       if (cible && !cible.renomme) { cible.titre=titre; rendre(); }
     },
     activerSession:async()=>{ if (active!==session) await choisir(session); },
+    selectionnerObjet:objet=>selectionnerObjet(session,objet),
     estActive:()=>active===session,
     disponible:()=>!fermeture && !attente && sessions.includes(session),
     textes:PSModules.textes(module),
@@ -207,7 +229,9 @@ function contexteModule(module, cible={session:active}, doc, depuisMenu=false) {
       derniereLectureSchema=lecture;
       schema=nouveauSchema;
       chargerComplements(active);
-      if (selection) selection=schema.find(o=>o.nom===selection.nom && o.type===selection.type) ?? null;
+      if (selection && !categorieAnnexe(selection.type)) {
+        selection=schema.find(o=>memeObjet(o,selection)) ?? null;
+      }
       rendre();
       return schema;
     },
@@ -220,8 +244,10 @@ function contexteModule(module, cible={session:active}, doc, depuisMenu=false) {
 function actionsModules(emplacement,cible) {
   return PSModules.modules().flatMap(([module,definition])=>{
     const contexte=contexteModule(module,cible,null,emplacement==="menuContextuel");
-    return (definition[emplacement] || []).filter(a=>!a.visible || a.visible(contexte))
-      .map(a=>({a,contexte}));
+    return (definition[emplacement] || []).map(a=>({a,contexte:
+      emplacement==="barreOutils" && a.premieresLignes && categorieAnnexe(cible.objet?.type)
+        ? {...contexte,objet:null} : contexte}))
+      .filter(({a,contexte})=>!a.visible || a.visible(contexte));
   });
 }
 function trierMenu(actions) {
@@ -415,7 +441,8 @@ function terminerChoix(chemin=null) {
 async function accueil() {
   if (attente || ouverture || fermeture) return;
   documentActif=null;
-  active=selection=null;
+  active=null;
+  marquerObjet(null);
   schema=[];
   complements=null;
   details.clear();
@@ -427,7 +454,7 @@ async function choisir(s) {
   activationSession++;
   documentActif=null;
   const lecture=++prochaineLectureSchema;
-  active=s; schema=[]; selection=null; attente=true; rendre();
+  active=s; schema=[]; complements=null; marquerObjet(null); attente=true; rendre();
   const nouveauSchema=await api("schema?id="+encodeURIComponent(s.id));
   if (lecture>derniereLectureSchema) {
     derniereLectureSchema=lecture;
@@ -484,9 +511,51 @@ async function fermer(quitter=false) {
   } finally { attente=false; rendre(); }
   await (sessions.length ? choisir(sessions[0]) : accueil());
 }
+async function selectionnerObjet(session,cible) {
+  if (cible?.schema!=="main" || !session || !sessions.includes(session) || attente || ouverture || fermeture) return false;
+  const {type,nom,table}=cible;
+  let categorie=categorieAnnexe(type), objet, virtuelle;
+  if (!categorie && type!=="table" && type!=="view") return false;
+  const activation=activationSession+(session===active ? 0 : 1);
+  if (session!==active) {
+    try { await choisir(session); }
+    catch (e) { erreur=e.message; attente=false; rendre(); return false; }
+  }
+  let chargement;
+  do {
+    chargement=chargementComplements;
+    await chargement;
+    if (active!==session || activation!==activationSession || attente || fermeture || arrete) return false;
+  } while (chargement!==chargementComplements);
+
+  if (categorie) {
+    const annexe=complements?.[categorie]?.find(o=>o.nom===nom && (table==null || o.table===table));
+    if (annexe) objet={...annexe,type};
+  } else {
+    objet=schema.find(o=>memeObjet(o,cible));
+    if (type==="table") virtuelle=complements?.virtuelles?.find(v=>v.nom===nom || v.auxiliaires.includes(nom));
+    categorie=virtuelle ? "virtuelles" : type==="table" ? "tables" : "vues";
+  }
+  if (!objet) return false;
+
+  if (!sansAccent(virtuelle?.nom ?? nom).includes(sansAccent(filtre.trim()))) filtre="";
+  etatNoeuds.set(cleArbre("dossier:"+categorie),true);
+  if (virtuelle && virtuelle.nom!==nom) {
+    const cle=cleArbre("objet:virtuelle:"+virtuelle.nom);
+    etatNoeuds.set(cle,true);
+    etatNoeuds.set(cle+":auxiliaires",true);
+  }
+  marquerObjet(objet,{lecture:selectionParLecture && memeObjet(selection,objet)});
+  rendre();
+  const ligne=[...racine.querySelectorAll(".noeud-ligne[data-objet]")].find(el=>el.dataset.objet===cleObjet(objet));
+  if (!ligne) return false;
+  ligne.focus({preventScroll:true});
+  ligne.scrollIntoView({block:"nearest"});
+  return true;
+}
 function lire(objet) {
   if (attente || fermeture) return;
-  selection=objet;
+  marquerObjet(objet,{lecture:true});
   rendre();
   const lecture=actionsModules("menuContextuel",{session:active,objet}).find(({a})=>a.premieresLignes);
   if (lecture) return lecture.a.executer(lecture.contexte);
@@ -515,15 +584,14 @@ function clavierArbre(e) {
 }
 
 function Explorateur() {
-  const sansAccent=s=>String(s).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
   const motif=sansAccent(filtre.trim());
-  const retenu=nom=>!motif || sansAccent(nom).includes(motif);
-  const k=x=>active.id+"|"+x;
+  const k=cleArbre;
   const glissable=c=>c?.objet && !c.colonne && ["table","view"].includes(c.objet.type);
-  function noeud({niveau,icone,nom,info="",fn,sel=false,aide=nom,cible,cle,deplie=false,defaut=false,classe=""}) {
+  function noeud({niveau,icone,nom,info="",fn,sel=false,aide=nom,cible,cle,deplie=false,defaut=false,classe="",revelable=true}) {
     return div("noeud "+classe+(sel?" selectionne":"")+(deplie?" ouvert":"")+(niveau===0?" base":""),
       h(fn?"button":"div",{class:"noeud-ligne",style:"--niveau:"+niveau,title:aide,role:"treeitem",
         "data-cle":cle,"data-defaut":cle!=null && defaut ? "1" : undefined,
+        "data-objet":revelable && cible?.objet && !cible.colonne ? cleObjet(cible.objet) : undefined,
         "aria-expanded":cle!=null ? String(deplie) : undefined,"aria-selected":sel ? "true" : undefined,
         ...(fn ? {type:"button",onClick:action(fn),disabled:attente} : {tabIndex:cible ? 0 : -1}),
         ...(cible ? {onContextMenu:e=>ouvrirMenu(e,cible),
@@ -539,7 +607,7 @@ function Explorateur() {
   }
   // Dossier de premier niveau : filtré par nom, déplié d’office quand le filtre retient un objet.
   function categorie(nom,titre,elements,rendu,defaut=false) {
-    const visibles=elements.filter(e=>retenu(e.nom));
+    const visibles=motif ? elements.filter(e=>sansAccent(e.nom).includes(motif)) : elements;
     if (motif && !visibles.length) return null;
     const cle=k("dossier:"+nom), deplie=!!motif || estOuvert(cle,defaut);
     return [noeud({niveau:1,icone:deplie?"dossier-ouvert":"dossier",nom:titre,info:format(visibles.length),
@@ -562,13 +630,26 @@ function Explorateur() {
   function declencheur(x,niveau,avecTable) {
     const quand=[x.moment,x.evenement].filter(Boolean).join(" ");
     return noeud({niveau,icone:"declencheur",nom:x.nom,info:avecTable ? x.table+" · "+quand : quand,
-      aide:x.nom+" · "+quand+" ON "+x.table,cible:{session:active,objet:{type:"trigger",nom:x.nom,table:x.table}}});
+      aide:x.nom+" · "+quand+" ON "+x.table,...annexe(x,"trigger",avecTable)});
   }
   function index(x,niveau,avecTable) {
     const traits=[x.unique?"UNIQUE":"",x.partiel?T.partiel:"",x.automatique?T.automatique:""].filter(Boolean);
     const info=[avecTable ? x.table : "",x.colonnes ? x.colonnes.join(", ") : "",...traits].filter(Boolean).join(" · ");
     return noeud({niveau,icone:"index",nom:x.nom,info,aide:x.nom+(info?" · "+info:""),
-      cible:x.automatique ? null : {session:active,objet:{type:"index",nom:x.nom,table:x.table}}});
+      ...(x.automatique ? {} : annexe(x,"index",avecTable))});
+  }
+  function annexe(x,type,avecTable) {
+    const objet={type,nom:x.nom,table:x.table};
+    const dansTable=!avecTable;
+    return {cible:{session:active,objet},revelable:avecTable,
+      sel:selectionDansTable===dansTable && memeObjet(selection,objet),
+      fn:()=>{
+        if (attente || fermeture) return;
+        if (dansTable && selectionParLecture && selection?.nom===x.table)
+          etatNoeuds.set(k("objet:"+cleObjet(selection)),true);
+        marquerObjet(objet,{dansTable});
+        rendre();
+      }};
   }
   // Détail d’une table ou d’une vue, lu à l’ouverture du nœud. Les colonnes du schéma
   // s’affichent tout de suite, le détail complet les remplace à son arrivée.
@@ -604,9 +685,9 @@ function Explorateur() {
     return resultat;
   }
   function objet(o,niveau=2,icone=o.type==="table"?"table":"vue",info) {
-    const cle=k("objet:"+o.type+":"+o.nom), deplie=estOuvert(cle,o===selection);
+    const cle=k("objet:"+cleObjet(o)), defaut=selectionParLecture && o===selection, deplie=estOuvert(cle,defaut);
     return [noeud({niveau,icone,nom:o.nom,info:info ?? (o.nombre==null?"?":format(o.nombre)),fn:()=>lire(o),sel:o===selection,
-      aide:o.erreur || o.nom+" · "+T.premier,cible:{session:active,objet:o},cle,deplie,defaut:o===selection}),
+      aide:o.erreur || o.nom+" · "+T.premier,cible:{session:active,objet:o},cle,deplie,defaut}),
       deplie && detail(o,niveau+1)];
   }
   function racine() {
