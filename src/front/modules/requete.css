@@ -21,6 +21,10 @@
 .req-jeu:only-child { flex-basis:0; }
 .req-legende { background:var(--fond-panneau); display:flex; gap:var(--e-3); }
 .req-legende strong { color:var(--avert); }
+/* F-101 : suite d’un jeu plafonné, sous sa légende. */
+.req-legende .req-curseur { color:var(--accent-texte); }
+.req-suite { flex:none; display:flex; align-items:center; flex-wrap:wrap; gap:var(--e-2); padding:0 var(--e-3) var(--e-2); background:var(--fond-panneau); font-size:var(--t-12); }
+.req-suite .texte-2 { flex:1 1 260px; min-width:0; }
 .req-messages { padding:0 var(--e-3) 0 36px; list-style:decimal; }
 .req-messages li { padding:var(--e-2); border-bottom:1px solid var(--bord-faible); overflow-wrap:anywhere; line-height:1.6; }
 .req-messages code { font-family:var(--police-code); }

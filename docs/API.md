@@ -174,7 +174,7 @@ Exemple de réponse sur une session neuve, avec une durée illustrative
 
 - Les clés nommées conservent le préfixe SQLite (`:`, `@`, `$`) et la casse. Les valeurs des `?` sont consommées dans l’ordre du lot. Préférer les `?` simples aux indices explicites. Un paramètre manquant produit une erreur. Les valeurs JSON simples admises sont les chaînes, nombres, booléens et valeurs nulles. La liaison de BLOB en entrée s’utilise en C# avec `byte[]`.
 - Citer les identifiants séparément en doublant les guillemets doubles internes et en entourant le nom de guillemets doubles. Les valeurs sont liées par paramètres. Chaque instruction qui renvoie des colonnes produit un jeu. L’ordre des colonnes et les noms en double sont conservés.
-- Le plafond est un entier de 1 à 100 000 par jeu, avec 1 000 par défaut. Le lecteur s’arrête à la ligne du plafond et finalise l’instruction. `plafondAtteint` vaut donc aussi `true` si la dernière ligne est exactement celle du plafond. Aucun curseur ne reste ouvert pour une page suivante.
+- Le plafond est un entier de 1 à 100 000 par jeu, avec 1 000 par défaut. Le lecteur s’arrête à la ligne du plafond et finalise l’instruction. `plafondAtteint` vaut donc aussi `true` si la dernière ligne est exactement celle du plafond. Aucun curseur ne reste ouvert pour une page suivante sur cette route : seule la fenêtre SQL en flux garde un curseur, voir [Lire la suite d’un jeu plafonné](#lire-la-suite-dun-jeu-plafonné).
 - SQLite lit les entiers en Int64. Hors de l’intervalle exact JavaScript de -9 007 199 254 740 991 à 9 007 199 254 740 991, ils deviennent des chaînes décimales. Les réels finis sont des nombres, les infinis des chaînes, les BLOB des objets `{"base64":"…"}` et les NULL des `null`. La grille affiche les dates UTC stockées.
 - `modifications` et `dernierId` reflètent `sqlite3_changes` et `sqlite3_last_insert_rowid` de la connexion. Un SELECT peut donc conserver les compteurs d’une écriture précédente. `dureeMs` couvre l’exécution et la construction du JSON sur le thread SQLite. La file, le transport et le rendu sont exclus.
 - La réponse est construite en C# pendant la lecture, puis envoyée en un bloc. La limite SQLite de longueur est fixée à 16 Mio et l’écrivain contrôle la taille après chaque valeur de ligne à 32 × 1 024 × 1 024 caractères. Réduire le plafond pour les jeux larges.
@@ -221,17 +221,19 @@ Les routes du module `requete` reçoivent des POST JSON authentifiés. Le champ 
 | Route sous `/api/modules/requete/` | Entrée | Réponse |
 | --- | --- | --- |
 | `ouvrir` | `{id}` | Session enfant avec son propre `id`, le même fichier et le mode de lecture effectif de la base. Utiliser cet identifiant enfant comme `onglet` ensuite. |
-| `executer` | `{id, onglet, sql}` et éventuellement `debut`, `fin`, `courante`, `plafond`, `flux` | `{jeux, messages, transaction, acces, dureeMs}` ou flux NDJSON |
+| `executer` | `{id, onglet, sql}` et éventuellement `debut`, `fin`, `courante`, `plafond`, `flux` | `{jeux, messages, transaction, acces, curseur, dureeMs}` ou flux NDJSON |
 | `lire-fichier` | `{id, onglet, chemin}` | `{chemin, nom, texte, encodage}` |
 | `enregistrer` | `{id, onglet, chemin, texte}`, éventuellement `remplacer:true` | `{chemin, nom}` avec `confirmer:true` si la destination existe et reste à confirmer |
 | `objet` | `{id, type, nom, action, argument?, accord?}` | Script, définition, sélection ou confirmation selon [l’action](#actions-sur-les-objets) |
 | `vue` | `{id, nom, sql}` ou `{id, nom, ancien}`, éventuellement `version` | `{confirmer:false}` en cas de succès ou `{confirmer:true, version, dependances}` |
 | `plan` | `{id, onglet, sql}` | `{instructions, transaction, acces, dureeMs}` : [plan d’exécution estimé](#plan-dexécution-estimé) de chaque instruction, sans exécution ni historique |
-| `etat` | `{id, onglet}` | `{transaction, acces}` sur le thread propriétaire |
-| `interrompre` | `{id, onglet}` | `{interrompu}` pour le travail en cours |
-| `fermer` | `{id, onglet}` | `{}` après libération. Une transaction non validée est annulée. |
+| `etat` | `{id, onglet}` | `{transaction, acces, curseur, curseurFerme}` sur le thread propriétaire |
+| `suite` | `{id, onglet, nombre}` | Flux NDJSON des `nombre` lignes suivantes du curseur gardé, puis bilan avec `suite.reste`, voir [Lire la suite d’un jeu plafonné](#lire-la-suite-dun-jeu-plafonné) |
+| `fermer-curseur` | `{id, onglet}` | `{transaction, acces, curseur, curseurFerme, ferme}`, `ferme` indiquant si un curseur était ouvert |
+| `interrompre` | `{id, onglet}` | `{interrompu}` pour le travail en cours, exécution ou lecture de suite |
+| `fermer` | `{id, onglet}` | `{}` après libération. Une transaction non validée est annulée et le curseur gardé est fermé. |
 
-Sans `flux:true`, envoyer le texte entier dans `sql`. Les décalages de ce module sont en **unités UTF-16** à partir de zéro, comme dans une zone de texte JavaScript. Le segment commence à `debut` inclus et se termine à `fin` exclue. Une sélection vide ou absente exécute tout. Avec `courante:true`, `debut` désigne le curseur. Le format JSON historique conserve son plafond de 1 000 par défaut. Les commandes de transaction passent par `executer` avec `sql` égal à `COMMIT` ou `ROLLBACK`.
+Sans `flux:true`, envoyer le texte entier dans `sql`. Les décalages de ce module sont en **unités UTF-16** à partir de zéro, comme dans une zone de texte JavaScript. Le segment commence à `debut` inclus et se termine à `fin` exclue. Une sélection vide ou absente exécute tout. Avec `courante:true`, `debut` désigne le curseur. Le format JSON historique conserve son plafond de 1 000 par défaut et ne garde jamais de curseur. Les commandes de transaction passent par `executer` avec `sql` égal à `COMMIT` ou `ROLLBACK`.
 
 Le serveur renvoie un bilan HTTP 200 même en cas d’erreur d’instruction. Vérifier `messages` avant de conclure au succès. Le lot s’arrête à la première erreur et conserve les jeux terminés. Chaque message contient `debut`, `texte` (au plus 120 unités), `modifications`, `dureeMs` et `fin` au format ISO 8601. Une erreur ajoute `erreur`, `code`, `codeEtendu` et `position` dans le texte entier, ou -1 si indisponible. Les entrées invalides et les sessions absentes suivent les statuts habituels 400 et 404. La route commune `/api/executer` conserve sa convention en octets UTF-8.
 
@@ -245,12 +247,42 @@ La réponse HTTP segmentée de type `application/x-ndjson` contient un objet JSO
 
 ```json
 {"jeu":0,"colonnes":["id"],"lignes":[[1],[2]]}
-{"jeux":[{"jeu":0,"colonnes":["id"],"lignes":[],"nombre":2,"plafondAtteint":false}],"messages":[{"debut":0,"texte":"SELECT id FROM exemple","modifications":0,"dureeMs":1,"fin":"2026-12-17T10:00:00+01:00"}],"transaction":false,"acces":0,"dureeMs":1}
+{"jeux":[{"jeu":0,"colonnes":["id"],"lignes":[],"nombre":2,"plafondAtteint":false}],"messages":[{"debut":0,"texte":"SELECT id FROM exemple","modifications":0,"dureeMs":1,"fin":"2026-12-17T10:00:00+01:00"}],"transaction":false,"acces":0,"curseur":null,"dureeMs":1}
 ```
 
 - Les paquets contiennent au plus 512 lignes. Une taille de 262 144 caractères ou une durée de 80 ms peut déclencher un envoi plus tôt, après lecture d’une ligne. Les jeux sont numérotés à partir de zéro. Un jeu vide figure uniquement dans le bilan terminal.
 - Le bilan fournit les totaux des jeux terminés et les messages des instructions. Conservez les lignes des paquets. Une interruption peut laisser un jeu partiel absent du bilan. Un flux sans bilan est incomplet. Interrogez `etat` avant de décider de la suite.
-- La lecture s’effectue sur le thread SQLite. Quatre paquets au maximum peuvent attendre l’écriture HTTP. La limite de 32 Mio de caractères est contrôlée par lot. La limite globale du format JSON historique reste inchangée. À la fin, à l’arrêt ou en cas d’erreur, SQLite finalise l’instruction. Cette finalisation ne valide pas une transaction explicite. Pour relancer, demandez `interrompre` et attendez la fin du flux précédent.
+- La lecture s’effectue sur le thread SQLite. Quatre paquets au maximum peuvent attendre l’écriture HTTP. La limite de 32 Mio de caractères est contrôlée par lot. La limite globale du format JSON historique reste inchangée. À la fin, à l’arrêt ou en cas d’erreur, SQLite finalise l’instruction, sauf le curseur gardé du dernier jeu plafonné décrit ci-dessous. Cette finalisation ne valide pas une transaction explicite. Pour relancer, demandez `interrompre` et attendez la fin du flux précédent.
+
+### Lire la suite d’un jeu plafonné
+
+En flux, chaque jeu arrêté au plafond porte dans le bilan un champ `suite` :
+
+| Valeur | Sens |
+| --- | --- |
+| `ouverte` | Dernier jeu du lot, instruction en lecture seule (`sqlite3_stmt_readonly`), et une ligne d’avance existe : l’instruction préparée reste ouverte sur la connexion de l’onglet, placée sur cette ligne qui n’est pas encore envoyée. |
+| `complete` | Mêmes conditions, mais la ligne d’avance n’existe pas : le jeu s’arrête pile au plafond, l’instruction est finalisée et aucun curseur n’est gardé. `plafondAtteint` reste `true`. |
+| `ecriture` | L’instruction écrit, `RETURNING` compris : elle est finalisée au plafond comme avant. |
+| `nonFinal` | D’autres instructions suivaient dans le lot : elle est finalisée comme avant. |
+
+Le champ `curseur` du bilan fait foi : un `interrompre` reçu juste après la lecture de la ligne d’avance ferme le curseur, et `curseur` vaut alors `null` même si le jeu indique `ouverte`. Une erreur ou une interruption pendant la recherche de la ligne d’avance est celle de l’instruction : son message porte l’erreur et le jeu, inachevé, manque au bilan comme après toute erreur de lecture.
+
+Le bilan d’`executer` et la réponse d’`etat` donnent `curseur`, nul sans curseur, sinon `{jeu, lignes, delaiMs}` : numéro du jeu, lignes déjà envoyées pour ce jeu et millisecondes restantes avant la fermeture pour inactivité. `etat` ajoute `curseurFerme`, motif de la dernière fermeture : `fin`, `demande`, `delai`, `execution`, `interruption`, `erreur` ou `fermeture`, nul si aucun curseur n’a été fermé depuis le dernier gardé.
+
+`POST /api/modules/requete/suite` attend `{id, onglet, nombre}`, `nombre` étant un entier de 1 à 100 000, le plafond maximal. La réponse est un flux NDJSON comme celui de l’exécution : des paquets `{"jeu":k,"colonnes":[…],"lignes":[…]}` qui gardent le numéro du jeu d’origine, puis un bilan.
+
+```json
+{"jeu":0,"colonnes":["id"],"lignes":[[3],[4]]}
+{"transaction":false,"acces":1,"curseur":{"jeu":0,"lignes":4,"delaiMs":600000},"curseurFerme":null,"suite":{"jeu":0,"lues":2,"nombre":4,"reste":true},"messages":[],"dureeMs":1}
+```
+
+- `suite.lues` compte les lignes de cet appel et `suite.nombre` le total envoyé pour le jeu. La première ligne envoyée est la ligne d’avance gardée ; après la dernière, le serveur en lit une nouvelle. `suite.reste` vaut donc `true` seulement s’il reste au moins une ligne : à la dernière ligne du jeu, le curseur se ferme aussitôt, avec `reste:false` et `curseurFerme:"fin"`. Un appel ne renvoie jamais zéro ligne avec succès.
+- Une erreur ou une interruption pendant la lecture ferme le curseur, car SQLite reprendrait l’instruction au début. Le bilan contient alors un message `{suite:true, jeu, lues, erreur, code, codeEtendu, position:-1, modifications:0, dureeMs, fin}`, avec le code 9 pour une interruption demandée par `interrompre`, et `reste:false`.
+- Sans curseur ouvert, la route répond 400 avec « Aucune suite à lire : le curseur de cet onglet est fermé. Exécutez de nouveau la requête. » Un `nombre` absent, non entier ou hors limites donne aussi 400.
+- `fermer-curseur` ferme le curseur sur demande et relâche son verrou. Le curseur se ferme aussi avant toute exécution de l’onglet (`COMMIT`, `ROLLBACK` et `BEGIN` compris), à la fin du jeu, après une erreur ou une interruption, à la fermeture de l’onglet ou de la base, à l’arrêt du serveur et après 10 minutes sans lecture de suite. Le thread de l’onglet applique ce délai même sans requête ; `etat` et `plan` ne le relancent pas, et une demande traitée après l’échéance trouve le curseur fermé. Les essais le règlent par `[PsSqlite.Connexion]::DelaiCurseurMs`.
+- Il se ferme encore (motif `erreur`) quand l’écriture HTTP d’une exécution ou d’une lecture de suite échoue, car le client peut avoir perdu des lignes comptées dans `curseur.lignes`, et (motif `interruption`) après un `interrompre` reçu pendant un autre travail de l’onglet, `etat` ou `plan` : SQLite garde son drapeau d’interruption tant qu’une instruction reste active. Un client qui n’a pas reçu le bilan d’une lecture, ou dont la grille ne compte pas `curseur.lignes` lignes, doit fermer le curseur plutôt que lire la suite. `plan` ne ferme pas le curseur.
+- Un curseur ouvert garde une transaction de lecture : en journal classique, il empêche les autres connexions de valider une écriture, et en WAL il retient le point de contrôle. Voir le [guide](REQUETE.md#lire-la-suite).
+- L’historique ne note pas les lectures de suite.
 
 ### Plan d’exécution estimé
 

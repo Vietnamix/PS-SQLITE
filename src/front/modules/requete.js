@@ -7,11 +7,19 @@ const LectureSQL={
   },
   terminer(recus,bilan) {
     bilan.jeux.forEach((j,i)=>{
-      if (recus[i]) Object.assign(recus[i],{plafondAtteint:j.plafondAtteint,nombre:j.nombre});
+      if (recus[i]) Object.assign(recus[i],{plafondAtteint:j.plafondAtteint,nombre:j.nombre},j.suite ? {suite:j.suite} : {});
       else recus[i]=j;
     });
     if (recus.length>bilan.jeux.length) recus.at(-1).partiel=true;
     return {...bilan,jeux:recus};
+  },
+  // Bilan d'une lecture de suite (F-101) : le jeu suit l'état du curseur. Renvoie l'erreur éventuelle.
+  finirSuite(jeu,r) {
+    jeu.nombre=jeu.lignes.length;
+    const erreur=r.messages.find(m=>m.erreur);
+    if (erreur) Object.assign(jeu,{suite:"fermee",motifSuite:erreur.code===9 ? "interruption" : "erreur"});
+    else if (!r.suite.reste) Object.assign(jeu,r.curseurFerme==="fin" ? {suite:"complete"} : {suite:"fermee",motifSuite:r.curseurFerme});
+    return erreur;
   },
   async interrompre(encours,demander,fin) {
     // Un clic peut précéder l’admission de la requête sur le thread SQLite.
@@ -60,9 +68,10 @@ const PlanSQL={
     return t.transaction+(mode ? " ("+mode+")" : "");
   }
   function etat(d) {
+    const statut=d.incertain?t.incertain:transaction(d)||t.automatique;
     return {modifie:modifie(d),execution:d.occupe?t.execution:"",transaction:transaction(d),
       avertir:modifie(d)||d.transaction||d.occupe||d.incertain,
-      statut:d.incertain?t.incertain:transaction(d)||t.automatique,
+      statut:d.curseur && !d.incertain ? statut+" · "+t.curseurOuvert : statut,
       duree:d.bilan?.dureeMs,lignes:d.bilan?.jeux.reduce((n,j)=>n+j.nombre,0)};
   }
   function appel(d,action,options) {
@@ -72,6 +81,22 @@ const PlanSQL={
     d.transaction=r.transaction;
     d.acces=r.acces;
     d.incertain=false;
+    if ("curseur" in r) suivreCurseur(d,r.curseur,r.curseurFerme);
+  }
+  // F-101 : curseur gardé par le serveur pour le dernier jeu plafonné. La page vérifie sa fermeture
+  // automatique à l'échéance annoncée ; un jeu dont le curseur a disparu n'offre plus de suite.
+  function suivreCurseur(d,curseur,motif) {
+    const jeu=d.curseur && d.bilan?.jeux[d.curseur.jeu];
+    clearTimeout(d.minuterieCurseur);
+    d.curseur=curseur || null;
+    if (d.curseur) d.minuterieCurseur=setTimeout(()=>controlerCurseur(d),d.curseur.delaiMs+250);
+    else if (jeu?.suite==="ouverte") Object.assign(jeu,{suite:"fermee",motifSuite:motif || "inconnu"});
+  }
+  function controlerCurseur(d) {
+    if (!d.curseur) return;
+    // Une lecture ou une opération en cours renseignera l'état à sa fin.
+    if (d.occupe || d.operation) d.minuterieCurseur=setTimeout(()=>controlerCurseur(d),1000);
+    else verifier(d);
   }
   async function verifier(d) {
     try { actualiserEtat(d,await appel(d,"etat")); }
@@ -134,6 +159,9 @@ const PlanSQL={
     d.erreur="";
     d.panneau="resultats";
     d.bilan={jeux:[],messages:[]};
+    // Le serveur ferme le curseur gardé avant toute exécution de l'onglet (F-101).
+    suivreCurseur(d,null);
+    if (!commande) d.pas=plafond;
     d.ecoule=0;
     d.commande=!!commande;
     d.cible=commande || (courante?t.courante:selection?t.fragment:t.entier);
@@ -160,6 +188,10 @@ const PlanSQL={
       d.bilan=LectureSQL.terminer(d.bilan.jeux,r);
       // SQL envoyé et décalage de ses positions : la grille retrouve l'instruction de chaque jeu.
       d.bilan.envoi={sql,decalage:selection?position.debut:0};
+      // Un Arrêter tardif peut avoir fermé le curseur après l'envoi du jeu.
+      d.bilan.jeux.forEach((j,i)=>{
+        if (j.suite==="ouverte" && d.curseur?.jeu!==i) Object.assign(j,{suite:"fermee",motifSuite:"interruption"});
+      });
       const echec=r.messages.some(m=>m.erreur);
       d.panneau=echec || !d.bilan.jeux.length ? "messages" : "resultats";
       for (const m of r.messages) deduirePosition(m);
@@ -187,6 +219,8 @@ const PlanSQL={
       d.panneau="messages";
       d.incertain=true;
       await verifier(d);
+      // Bilan perdu : le jeu n'offre pas de suite, un curseur gardé ne ferait que retenir son verrou.
+      if (d.curseur) await abandonnerCurseur(d);
       return false;
     } finally {
       clearInterval(minuterie);
@@ -197,6 +231,92 @@ const PlanSQL={
       terminer();
       // Le serveur vient de noter l'exécution : relire les historiques ouverts.
       if (historiques.size) rafraichirHistoriques();
+    }
+  }
+  // F-101 : lit la suite du jeu dont le curseur est resté ouvert, sans réexécuter la requête. Les lignes
+  // s'ajoutent à la grille existante. « Tout lire » enchaîne les lectures et demande confirmation avant
+  // que la grille dépasse 100 000 lignes. Arrêter interrompt la lecture comme une exécution.
+  const seuilToutLire=100000, maximumSuite=100000;
+  async function lireSuite(d,tout=false) {
+    const k=d.curseur?.jeu, jeu=d.bilan?.jeux[k];
+    if (!jeu || jeu.suite!=="ouverte" || d.occupe || d.operation || d.incertain || !d.contexte.disponible()) return false;
+    let terminer, accord=false;
+    d.fin=new Promise(ok=>terminer=ok);
+    d.arret=null;
+    d.occupe=true;
+    d.commande=false;
+    d.erreur="";
+    d.lecture={jeu:k,tout};
+    d.cible=t.lectureSuite+" · "+t.jeu+" "+(k+1);
+    d.ecoule=0;
+    const depart=performance.now();
+    const minuterie=setInterval(()=>{
+      d.ecoule=performance.now()-depart;
+      if (d.chrono) d.chrono.textContent=duree(d);
+    },100);
+    d.actualiser();
+    try {
+      while (true) {
+        let quantite=tout ? maximumSuite : Math.min(maximumSuite,d.pas || 1000);
+        if (tout && !accord) {
+          if (jeu.nombre>=seuilToutLire) {
+            if (!window.confirm(t.toutLireConfirmer.replace("{n}",nombre(jeu.nombre)))) break;
+            accord=true;
+          } else quantite=Math.min(quantite,seuilToutLire-jeu.nombre);
+        }
+        const r=await d.contexte.api(route+"suite",{...d.identifiants,nombre:quantite},false,paquet=>lot(d,paquet));
+        const erreur=LectureSQL.finirSuite(jeu,r);
+        actualiserEtat(d,r);
+        if (erreur) {
+          // Comme après une exécution en échec ou interrompue, l'onglet Messages s'affiche.
+          const origine=d.bilan.messages.findLast(m=>!m.suite);
+          d.bilan.messages.push({...erreur,texte:origine?.texte || "",ligne:origine?.ligne || 1,debut:origine?.debut || 0});
+          d.panneau="messages";
+          return false;
+        }
+        // Un Arrêter entre deux lectures de « Tout lire » laisse le curseur ouvert.
+        if (!tout || jeu.suite!=="ouverte" || d.arret) return true;
+      }
+      return true;
+    } catch (e) {
+      d.erreur=e.message;
+      // Le curseur a pu se fermer pendant l'échange : relire l'état de l'onglet.
+      await verifier(d);
+      // Lignes comptées par le serveur mais absentes de la grille : la suite laisserait un trou.
+      if (d.curseur?.jeu===k && d.curseur.lignes!==jeu.lignes.length) await abandonnerCurseur(d,jeu);
+      return false;
+    } finally {
+      clearInterval(minuterie);
+      clearTimeout(d.rappel);
+      d.rappel=null;
+      d.occupe=false;
+      d.lecture=null;
+      d.actualiser();
+      terminer();
+    }
+  }
+  // Flux coupé côté page : fermer le curseur plutôt que de risquer des lignes perdues ou doublées.
+  async function abandonnerCurseur(d,jeu) {
+    try { actualiserEtat(d,await appel(d,"fermer-curseur")); }
+    catch { d.incertain=true; }
+    if (jeu && !d.curseur) Object.assign(jeu,{suite:"fermee",motifSuite:"erreur"});
+  }
+  async function fermerCurseur(d) {
+    if (!d.curseur || d.occupe || d.operation) return;
+    const jeu=d.bilan?.jeux[d.curseur.jeu];
+    d.operation=true;
+    d.erreur="";
+    d.actualiser();
+    try {
+      const r=await appel(d,"fermer-curseur");
+      if (jeu?.suite==="ouverte") Object.assign(jeu,{suite:"fermee",motifSuite:"demande"});
+      actualiserEtat(d,r);
+    } catch (e) {
+      d.erreur=e.message;
+      await verifier(d);
+    } finally {
+      d.operation=false;
+      d.actualiser();
     }
   }
   // SQLite ne situe pas « no such table » ni « no such column » : retrouver le nom dans
@@ -372,6 +492,7 @@ const PlanSQL={
     return h("li",{class:m.erreur?"req-echec":""},
       EditeurSQL.extrait(m.texte,m.ligne),
       h("div",{class:"texte-2"},m.incident ? t.sansResultat :
+        m.suite ? t.suiteLue.replace("{jeu}",m.jeu+1).replace("{n}",nombre(m.lues)) :
         nombre(m.modifications)+" "+(m.modifications===1?t.affectee:t.affectees),
         " · "+m.dureeMs+" "+T.ms+" · "+t.fin+" "+fin),
       diagnostic && (d.commande ? h("span",null,diagnostic) :
@@ -432,12 +553,35 @@ const PlanSQL={
       h("div",{class:"req-jeux",hidden:panneau!=="resultats"},jeux.map((j,i)=>
         h("section",{class:"req-jeu",key:i},
           h("div",{class:"req-legende"},t.jeu+" "+(i+1)+" · "+nombre(j.nombre)+" "+(j.nombre===1?T.ligne:T.lignes),
-            j.partiel && h("strong",null,t.partiel),j.plafondAtteint && h("strong",null,T.plafond)),
+            j.partiel && h("strong",null,t.partiel),j.plafondAtteint && j.suite!=="complete" && h("strong",null,T.plafond),
+            legendeSuite(d,j,i)),
+          commandesSuite(d,j,i),
           h(d.contexte.Grille,{jeu:j,nombre:j.nombre,enCours:d.occupe,bilan:d.bilan,indice:i,
             reecrire:texte=>ouvrir(d.contexte,null,{texte}).catch(e=>{ d.erreur=e.message; d.actualiser(); })})))),
       h("ol",{class:"req-messages",hidden:panneau!=="messages"},messages.length ? messages.map(m=>message(d,m)) : t.aucun),
       h("div",{class:"req-plan",hidden:panneau!=="plan"},plan(d))
     ];
+  }
+  // F-101 : état de la suite d'un jeu plafonné, affiché dans sa légende.
+  function legendeSuite(d,j,i) {
+    if (j.suite==="ouverte" && d.curseur?.jeu===i)
+      return h("strong",{class:"req-curseur",title:t.verrouCurseur},d.lecture?.jeu===i ? t.lectureSuite+"…" : t.curseurOuvert);
+    const motif=t.motifsCurseur[j.motifSuite];
+    const texte={complete:t.suiteComplete,nonFinal:t.suiteNonFinale,ecriture:t.suiteEcriture,
+      fermee:t.curseurFerme+(motif ? " "+motif : "")}[j.suite];
+    return texte ? h("span",{class:"req-suite-etat"},texte) : null;
+  }
+  // Commandes placées sous la légende du seul jeu dont le curseur est ouvert.
+  function commandesSuite(d,j,i) {
+    if (j.suite!=="ouverte" || d.curseur?.jeu!==i) return null;
+    const bloque=d.occupe || d.operation || d.incertain || !d.contexte.disponible();
+    const pas=Math.min(maximumSuite,d.pas || 1000);
+    const bouton=(texte,fn,aide,classe="")=>h("button",{type:"button",class:"btn btn-petit"+classe,title:aide,disabled:bloque,onClick:fn},texte);
+    return h("div",{class:"req-suite",role:"group","aria-label":t.suiteGroupe+" "+(i+1)},
+      bouton(t.lireSuite,()=>lireSuite(d),t.lireSuiteAide.replace("{n}",nombre(pas))),
+      bouton(t.toutLire,()=>lireSuite(d,true),t.toutLireAide),
+      bouton(t.fermerCurseur,()=>fermerCurseur(d),t.fermerCurseurAide," btn-discret"),
+      h("span",{class:"texte-2"},t.verrouCurseur));
   }
   function reglerPlafond(d,valeur) {
     d.plafond=valeur;
@@ -513,6 +657,8 @@ const PlanSQL={
       if (ouvrir) {
         if (modifie(d) && !window.confirm(t.abandonner)) return;
         r=await appel(d,"lire-fichier",{chemin});
+        // Les résultats affichés disparaissent : le curseur de leur suite aussi (F-101).
+        if (d.curseur) actualiserEtat(d,await appel(d,"fermer-curseur"));
         d.editeur.definir(r.texte);
         d.editeur.aller(0);
         d.drop=null;
@@ -743,7 +889,8 @@ const PlanSQL={
         executer:c=>navigator.clipboard.writeText(c.colonne.nom)}],
     reglages:[{groupe:t.titreReglages,libelle:t.reglageDestructions,valeur:confirmationActive,changer:reglerConfirmation}],
     onglets:{sql:{titre:t.titre,icone:"requete",rendre,etat,clavier,avantFermeture,
-      renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },liberer:d=>appel(d,"fermer"),depart},
+      renommer:(d,titre)=>{ d.renomme=true; d.titre=titre; },
+      liberer:d=>{ clearTimeout(d.minuterieCurseur); d.curseur=null; return appel(d,"fermer"); },depart},
       historique:{titre:t.historique,icone:"historique",rendre:rendreHistorique,liberer:x=>{ historiques.delete(x.cle); }}}
   });
 }

@@ -1,4 +1,4 @@
-﻿foreach ($operation in 'ouvrir','executer','etat','interrompre','fermer','lire-fichier','enregistrer','vue','objet','plan') {
+﻿foreach ($operation in 'ouvrir','executer','etat','interrompre','fermer','lire-fichier','enregistrer','vue','objet','plan','suite','fermer-curseur') {
     Register-PsSqliteRoute POST "/api/modules/requete/$operation" {
         $baseRequete = $null
         if (!$Etat.Sessions.TryGetValue([string]$corps.id,[ref]$baseRequete)) {
@@ -56,6 +56,18 @@
             }
             'interrompre' { Send-PsSqlite 200 ([PsSqlite.Json]::Texte(@{interrompu=$onglet.Interrompre()})) }
             'etat' { Send-PsSqlite 200 $onglet.EtatRequete() }
+            'fermer-curseur' { Send-PsSqlite 200 $onglet.FermerCurseur() }
+            'suite' {
+                # F-101 : lignes suivantes du curseur gardé, en flux NDJSON comme l’exécution.
+                $nombre = $corps.nombre
+                if ($nombre -isnot [long] -and $nombre -isnot [int]) { throw 'Entier attendu pour nombre.' }
+                if ($nombre -lt 1 -or $nombre -gt 100000) { throw 'Nombre de lignes hors limites (1 à 100 000).' }
+                $rep.StatusCode = 200
+                $rep.ContentType = 'application/x-ndjson; charset=utf-8'
+                $rep.SendChunked = $true
+                try { $onglet.DiffuserSuite([int]$nombre,$rep.OutputStream) }
+                catch { $rep.SendChunked = $false; throw }
+            }
             'plan' {
                 # Plan estimé : EXPLAIN QUERY PLAN sur la connexion de l’onglet, sans exécution ni historique.
                 if ($corps.sql -isnot [string]) { throw 'Texte SQL attendu.' }

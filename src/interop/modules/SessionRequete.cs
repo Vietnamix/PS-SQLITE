@@ -49,13 +49,14 @@ public sealed partial class Session {
         foreach (var onglet in requetes.Values) onglet.CommencerFermeture();
     }
 
+    // Appelée par le thread de la base avant son point de contrôle WAL et par Dispose. Un onglet ne
+    // quitte la liste qu'une fois libéré : chaque appelant revient donc après la fermeture de leurs
+    // connexions, curseurs compris (Dispose d'un onglet attend une libération déjà en cours).
     partial void FermerRequetes() {
         Session[] reste;
-        lock (verrou) {
-            reste = new List<Session>(requetes.Values).ToArray();
-            requetes.Clear();
-        }
+        lock (verrou) reste = new List<Session>(requetes.Values).ToArray();
         foreach (var onglet in reste) onglet.Dispose();
+        lock (verrou) foreach (var onglet in reste) requetes.Remove(onglet.Id);
     }
 
     public Task<string> LancerRequete(string sql, int debut, int fin, bool courante, int plafond) {
@@ -86,7 +87,7 @@ public sealed partial class Session {
     void DiffuserLots(Func<Connexion,Action<string>,string> lire, Stream sortie, Guid? jeton = null) {
         using (var lots = new BlockingCollection<string>(4)) {
             Connexion lecture = null;
-            bool annuler = false;
+            bool annuler = false, rompu = false;
             Action arreter = delegate {
                 lock (verrou) {
                     annuler = true;
@@ -118,8 +119,10 @@ public sealed partial class Session {
                                      TaskContinuationOptions.ExecuteSynchronously);
                 Action<string> ecrire = delegate(string paquet) {
                     byte[] octets = Encoding.UTF8.GetBytes(paquet + "\n");
-                    sortie.Write(octets,0,octets.Length);
-                    sortie.Flush();
+                    try {
+                        sortie.Write(octets,0,octets.Length);
+                        sortie.Flush();
+                    } catch { rompu = true; throw; }
                 };
                 try {
                     foreach (string lot in lots.GetConsumingEnumerable()) ecrire(lot);
@@ -130,6 +133,9 @@ public sealed partial class Session {
                 }
             } finally {
                 if (jeton.HasValue) lock (verrou) apercusJointures.Remove(jeton.Value);
+                // F-101 : un flux coupé a pu perdre des lignes que le curseur gardé compte comme envoyées,
+                // ou le bilan qui l'annonce : une suite laisserait un trou dans la grille du client.
+                if (rompu) FermerCurseurApresCoupure();
             }
         }
     }

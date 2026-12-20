@@ -59,6 +59,8 @@ public sealed partial class Connexion : IDisposable {
 
     public void Dispose() {
         lock (verrou) {
+            // Sous close_v2, une instruction encore ouverte laisserait la connexion et son verrou en place.
+            FermerCurseur("fermeture");
             if (db != IntPtr.Zero) N.sqlite3_close_v2(db);
             db = IntPtr.Zero;
             GC.KeepAlive(autoriser);
@@ -127,11 +129,15 @@ public sealed partial class Connexion : IDisposable {
     }
 
     // Le curseur et les pointeurs ne quittent jamais le thread propriétaire.
+    // Au plafond, garder(instruction, dernière du lot) peut prendre l'instruction en charge au lieu de la
+    // finaliser : la fenêtre SQL garde ainsi le curseur de son dernier jeu (F-101).
     void Parcourir(string sql, IDictionary noms, object[] valeurs, int plafond,
                    Action<IntPtr,int> debutJeu, Action<IntPtr,int> ligne,
-                   Action<int> avant = null, Action<int> apres = null) {
+                   Action<int> avant = null, Action<int> apres = null, Func<IntPtr,bool,bool> garder = null) {
         if (db == IntPtr.Zero) throw new ObjectDisposedException("Connexion");
         if (String.IsNullOrWhiteSpace(sql) || sql.Contains("\0")) throw new ArgumentException("SQL vide ou invalide.");
+        // Toute nouvelle exécution sur la connexion ferme d'abord le curseur gardé.
+        FermerCurseur("execution");
         IntPtr z = N.Utf8(sql);
         try {
             IntPtr cur = z;
@@ -160,19 +166,22 @@ public sealed partial class Connexion : IDisposable {
                     }
                     int colonnes = N.sqlite3_column_count(st);
                     debutJeu(st,colonnes);
+                    bool termine = false;
                     for (long j=0;plafond == 0 || j<plafond;j++) {
                         VerifierAnnulation();
                         int rc = N.sqlite3_step(st);
-                        if (rc == 101) break;
+                        if (rc == 101) { termine = true; break; }
                         if (rc != 100) Verifier(rc,debut);
                         ligne(st,colonnes);
                     }
+                    // Une instruction confiée à garder ne doit plus être finalisée ici.
+                    if (!termine && garder != null && garder(st,FinDeLot(cur))) st = IntPtr.Zero;
                 } catch {
                     N.sqlite3_finalize(st);
                     throw;
                 }
                 // RETURNING peut encore signaler une erreur à la clôture au plafond.
-                Verifier(N.sqlite3_finalize(st),debut);
+                if (st != IntPtr.Zero) Verifier(N.sqlite3_finalize(st),debut);
                 if (apres != null) apres((int)(cur.ToInt64()-z.ToInt64()));
             }
         } finally { N.Free(z); }

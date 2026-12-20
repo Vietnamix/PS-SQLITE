@@ -46,6 +46,8 @@ internal static class N {
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_complete(IntPtr sql);
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_extended_errcode(IntPtr db);
     [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_total_changes(IntPtr db);
+    // 3.7.4 : seule une instruction qui n'écrit pas peut garder son curseur ouvert (F-101).
+    [DllImport(L, CallingConvention = CallingConvention.StdCall)] public static extern int sqlite3_stmt_readonly(IntPtr stmt);
     // Fonctions récentes : ne jamais les appeler directement, passer par Changes, TotalChanges,
     // EtatTransaction et PositionErreur. Windows 10 fournit une winsqlite3 bien plus ancienne
     // (3.23 et 3.29 constatées) où ces points d'entrée n'existent pas.

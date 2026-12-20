@@ -71,5 +71,16 @@ PSModules.definirTextes("requete",{
   aucunHistorique:"Aucune requête dans l’historique pour cette sélection.",
   historiqueInactif:"Historique désactivé : le serveur a été lancé avec -SansHistorique.",
   historiqueEchec:"L’historique n’a pas pu être écrit :", requetes:"requêtes", requeteUne:"requête",
-  premieres:"{n} premières affichées", lignesLues:"lignes", ligneLue:"ligne", tronque:"texte tronqué à 100 000 caractères"
+  premieres:"{n} premières affichées", lignesLues:"lignes", ligneLue:"ligne", tronque:"texte tronqué à 100 000 caractères",
+  lireSuite:"Lire la suite", lireSuiteAide:"Lire les {n} lignes suivantes sans réexécuter la requête",
+  toutLire:"Tout lire", toutLireAide:"Lire toutes les lignes restantes du jeu (confirmation au-delà de 100 000 lignes)",
+  toutLireConfirmer:"La grille contient déjà {n} lignes. Lire le reste du jeu jusqu’à la fin ? Le navigateur peut ralentir.",
+  fermerCurseur:"Fermer le curseur", fermerCurseurAide:"Fermer le curseur sans lire la suite et relâcher son verrou de lecture",
+  curseurOuvert:"Curseur ouvert", lectureSuite:"Lecture de la suite", suiteGroupe:"Suite du jeu",
+  verrouCurseur:"Le curseur ouvert garde un verrou de lecture : il peut bloquer l’écriture d’une autre connexion ou un point de contrôle WAL. Il se ferme seul après 10 minutes sans lecture.",
+  suiteComplete:"Toutes les lignes sont lues", suiteNonFinale:"Suite indisponible : d’autres instructions suivaient dans le lot",
+  suiteEcriture:"Suite indisponible : l’instruction modifie la base", curseurFerme:"Curseur fermé",
+  motifsCurseur:{delai:"après 10 minutes sans lecture", demande:"à votre demande", interruption:"par l’arrêt de la lecture",
+    erreur:"après une erreur de lecture", execution:"par une nouvelle exécution", fermeture:"par la fermeture de la base"},
+  suiteLue:"Suite du jeu {jeu} : {n} lignes lues"
 });

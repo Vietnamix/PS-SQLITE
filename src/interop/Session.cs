@@ -70,7 +70,16 @@ public sealed partial class Session : IDisposable {
                 using (var c = new Connexion(Chemin,lectureSeule,false)) {
                     if (creer) c.Lire("PRAGMA user_version=0");
                     pret.SetResult(c.LectureSeule);
-                    foreach (var travail in file.GetConsumingEnumerable()) {
+                    while (true) {
+                        Action<Connexion> travail;
+                        // Un curseur gardé par la fenêtre SQL borne l'attente à son délai d'inactivité (F-101).
+                        if (!file.TryTake(out travail,c.AttenteCurseur())) {
+                            if (file.IsCompleted) break;
+                            c.ExpirerCurseur();
+                            continue;
+                        }
+                        // Échéance passée pendant le travail précédent : la demande suivante la constate.
+                        c.ExpirerCurseur();
                         lock (verrou) {
                             c.Reprendre();
                             courante = c;
@@ -78,7 +87,11 @@ public sealed partial class Session : IDisposable {
                         }
                         try { travail(c); }
                         finally { lock (verrou) courante = null; }
+                        c.FermerCurseurInterrompu();
                     }
+                    c.FermerCurseur("fermeture");
+                    // Les lectures encore ouvertes des onglets bloqueraient le point de contrôle WAL.
+                    FermerRequetes();
                     if (controleWal && !c.LectureSeule) {
                         try { c.ControlerWal(); }
                         catch (Exception e) { ErreurWal = e.Message; }
