@@ -9,6 +9,7 @@ using System.IO;
 public static class Produit {
     public const string Nom = "PS-SQLITE";
     public const string Version = "0.9.0";
+    public const string GuidPublication = "4b7b5d6d-8a7a-4127-9a73-941865865145";
     public const string Date = "2026-12-20";
     public const string Description = "Équivalent de SSMS pour la SQLite intégrée à Windows";
     public const string Auteur = "Eric Guiffault";

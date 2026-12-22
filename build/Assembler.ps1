@@ -78,13 +78,34 @@ $null = [scriptblock]::Create($requeteSource)
 $texteProduit = [IO.File]::ReadAllText("$src\interop\Produit.cs")
 $produit = @{}
 foreach ($m in [regex]::Matches($texteProduit,'const string (\w+) = "([^"]*)";')) { $produit[$m.Groups[1].Value] = $m.Groups[2].Value }
-foreach ($cle in 'Nom','Version','Date','Description','Auteur','Courriel','Societe') {
+foreach ($cle in 'Nom','Version','GuidPublication','Date','Description','Auteur','Courriel','Societe') {
     if (!$produit[$cle]) { throw "Constante $cle manquante dans src\interop\Produit.cs." }
 }
 $composants = foreach ($m in [regex]::Matches($texteProduit,'new\[\] \{"([^"]+)", "([^"]+)", "([^"]+)"\}')) {
     "$($m.Groups[1].Value) $($m.Groups[2].Value) ($($m.Groups[3].Value))"
 }
 $aide = Import-PowerShellDataFile "$src\aide\Aide.psd1"
+$notesPublication = foreach ($nouveaute in $aide.Nouveautes) {
+    if ($nouveaute.Version -eq $produit.Version) { $nouveaute.Lignes }
+}
+if (!$notesPublication) { throw "Nouveautés de la version $($produit.Version) manquantes dans src\aide\Aide.psd1." }
+$uriProjet = 'https://github.com/Vietnamix/PS-SQLITE'
+$metadonnees = @(
+    '<#PSScriptInfo'
+    ".VERSION $($produit.Version)"
+    ".GUID $($produit.GuidPublication)"
+    ".AUTHOR $($produit.Auteur)"
+    ".COMPANYNAME $($produit.Societe)"
+    ".COPYRIGHT (c) 2026 $($produit.Auteur)"
+    '.TAGS SQLite SSMS Database GUI WebApp Windows winsqlite3 DBA PSEdition_Desktop PSEdition_Core'
+    ".LICENSEURI $uriProjet/blob/master/LICENSE"
+    ".PROJECTURI $uriProjet"
+    '.ICONURI https://raw.githubusercontent.com/Vietnamix/PS-SQLITE/master/docs/images/logo.png'
+    '.RELEASENOTES'
+    $notesPublication
+    '#>'
+)
+if ($notesPublication -match '#>') { throw "Notes de publication contenant #>." }
 $nomsParametres = foreach ($d in $declarations) { if ($d -match '\$([A-Za-z][A-Za-z0-9]*)') { $Matches[1] } }
 # Description : Aide.psd1, sinon l'aide .PARAMETER du module CLI qui déclare le paramètre.
 $descriptions = @{}
@@ -159,6 +180,7 @@ if ($entete -match '#>' | Select-Object -SkipLast 1) { throw "Texte d'aide conte
 
 $script = @(
     '#requires -Version 5.1'
+    $metadonnees
     $entete
     ('param('+($declarations -join ",`n    ")+')')
     '$ErrorActionPreference = "Stop"'
