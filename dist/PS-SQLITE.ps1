@@ -1,4 +1,27 @@
 ﻿#requires -Version 5.1
+<#PSScriptInfo
+.VERSION 0.9.0
+.GUID 4b7b5d6d-8a7a-4127-9a73-941865865145
+.AUTHOR Eric Guiffault
+.COMPANYNAME CL SASU
+.COPYRIGHT (c) 2026 Eric Guiffault
+.TAGS SQLite SSMS Database GUI WebApp Windows winsqlite3 DBA PSEdition_Desktop PSEdition_Core
+.LICENSEURI https://github.com/Vietnamix/PS-SQLITE/blob/master/LICENSE
+.PROJECTURI https://github.com/Vietnamix/PS-SQLITE
+.ICONURI https://raw.githubusercontent.com/Vietnamix/PS-SQLITE/master/docs/images/logo.png
+.RELEASENOTES
+REQ2 : Fenêtre SQL : confirmation avant DELETE ou UPDATE sans WHERE,
+       DROP et VACUUM ; plan d'exécution estimé (Ctrl+L) ; lire la
+       suite d'un résultat plafonné ; brouillons gardés sur le disque.
+GRIL2 : Grille : tri multi-colonnes et filtres par colonne.
+OBJ1 : Propriétés des objets et de la base ; recherche dans le schéma.
+IDX1 : Concepteur d'index et rapport des index redondants.
+TAB1 : Concepteur de table : création, modification par ALTER ou par
+       reconstruction en 12 étapes, copie de sécurité avant.
+MAINT1 : Maintenance : intégrité, ANALYZE, REINDEX, VACUUM, VACUUM INTO,
+         checkpoint WAL.
+SCRIPT1 : Génération des scripts de la base, schéma et données.
+#>
 # ==============================================================
 #  ____  ____    ____   ___  _     ___ _____ _____
 # |  _ \/ ___|  / ___| / _ \| |   |_ _|_   _| ____|
@@ -1134,6 +1157,7 @@ using System.IO;
 public static class Produit {
     public const string Nom = "PS-SQLITE";
     public const string Version = "0.9.0";
+    public const string GuidPublication = "4b7b5d6d-8a7a-4127-9a73-941865865145";
     public const string Date = "2026-12-20";
     public const string Description = "Équivalent de SSMS pour la SQLite intégrée à Windows";
     public const string Auteur = "Eric Guiffault";
