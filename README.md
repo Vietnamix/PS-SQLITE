@@ -42,6 +42,14 @@ Le premier appel ouvre l’interface dans le navigateur. `-Base` ouvre un fichie
 
 La grille et le plan s’ouvrent dans des onglets distincts, réunis ici dans la même illustration.
 
+### Combiner les tables par des jointures
+
+Dans le concepteur de requête, choisissez pour chaque relation l’un des sept types de jointure : INNER, LEFT, RIGHT, FULL OUTER et leurs variantes LEFT, RIGHT ou FULL sans correspondance. Le diagramme les distingue par leur symbole : deux points pour INNER, une flèche vers la table dont toutes les lignes sont conservées, deux flèches pour FULL OUTER et le signe ≠ quand les paires correspondantes sont exclues. RIGHT et FULL demandent SQLite 3.39 ou plus. [Concepteur de requête](docs/JOINTURES.md)
+
+<img src="docs/images/08-jointures.png" width="720" alt="Concepteur de requête reliant cinq tables par des jointures INNER, RIGHT, FULL OUTER et LEFT sans correspondance, avec la liste des sept types de jointure ouverte, le SQL généré et les lignes sans correspondance">
+
+Le choix du type s’ouvre dans une fenêtre ; il est réduit ici pour tenir dans la même illustration.
+
 ### Concevoir une table
 
 Créez ou modifiez les colonnes, les clés étrangères et les contraintes. PS-SQLITE prépare un ALTER lorsque SQLite le permet et réalise une copie de sécurité avant toute reconstruction. [Concepteur de table](docs/CONCEPTEUR-TABLE.md)

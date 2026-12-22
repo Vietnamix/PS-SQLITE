@@ -44,6 +44,14 @@ Write SQL in a tabbed editor with autocompletion, or assemble tables and joins i
 
 The grid and the plan open in separate tabs, combined here in a single illustration.
 
+### Combine tables with joins
+
+In the query designer, pick one of seven join types for each relation: INNER, LEFT, RIGHT, FULL OUTER and their LEFT, RIGHT or FULL *sans correspondance* (no match) variants. The diagram shows each type with its symbol: two dots for INNER, an arrow towards the table whose rows are all kept, two arrows for FULL OUTER and the ≠ sign when matching pairs are excluded. RIGHT and FULL require SQLite 3.39 or later. [Query designer](docs/JOINTURES.md) (in French)
+
+<img src="docs/images/08-jointures.png" width="720" alt="Query designer joining five tables with INNER, RIGHT, FULL OUTER and LEFT no-match joins, with the list of the seven join types open, the generated SQL and the unmatched rows">
+
+The join type picker opens in a dialog; it is shown smaller here to fit in the same illustration.
+
 ### Design a table
 
 Create or change columns, foreign keys and constraints. PS-SQLITE prepares an ALTER when SQLite allows it and makes a safety copy before any rebuild. [Table designer](docs/CONCEPTEUR-TABLE.md) (in French)
