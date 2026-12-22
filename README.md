@@ -1,3 +1,5 @@
+**🇫🇷 Français** · [🇬🇧 English](README.en.md)
+
 <p align="center"><img src="docs/images/logo.png" width="88" alt="Logo de PS-SQLITE"></p>
 
 <h1 align="center">PS-SQLITE</h1>
